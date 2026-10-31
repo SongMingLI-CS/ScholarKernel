@@ -1,0 +1,75 @@
+{
+  "data_kind": "synthetic",
+  "depths": {
+    "100": {
+      "latency_p50_ms": 9.499099999999999,
+      "latency_p95_ms": 11.233600000000024,
+      "macro_metrics": {
+        "MRR@8": 1.0,
+        "Recall@8": 1.0,
+        "bm25_recall": 1.0,
+        "candidate_recall": 1.0,
+        "dense_recall": 1.0,
+        "nDCG@8": 1.0,
+        "reranker_input_count": 100.0
+      },
+      "observations": 50,
+      "unique_queries": 10,
+      "zero_positive_observations": 0,
+      "zero_positive_queries_all_repeats": 0
+    },
+    "20": {
+      "latency_p50_ms": 8.103000000000065,
+      "latency_p95_ms": 9.57719999999972,
+      "macro_metrics": {
+        "MRR@8": 0.0,
+        "Recall@8": 0.0,
+        "bm25_recall": 0.0,
+        "candidate_recall": 0.0,
+        "dense_recall": 0.0,
+        "nDCG@8": 0.0,
+        "reranker_input_count": 20.0
+      },
+      "observations": 50,
+      "unique_queries": 10,
+      "zero_positive_observations": 50,
+      "zero_positive_queries_all_repeats": 10
+    },
+    "50": {
+      "latency_p50_ms": 9.22019999999975,
+      "latency_p95_ms": 10.597999999999956,
+      "macro_metrics": {
+        "MRR@8": 1.0,
+        "Recall@8": 1.0,
+        "bm25_recall": 1.0,
+        "candidate_recall": 1.0,
+        "dense_recall": 1.0,
+        "nDCG@8": 1.0,
+        "reranker_input_count": 50.0
+      },
+      "observations": 50,
+      "unique_queries": 10,
+      "zero_positive_observations": 0,
+      "zero_positive_queries_all_repeats": 0
+    },
+    "8": {
+      "latency_p50_ms": 8.800300000000107,
+      "latency_p95_ms": 10.715599999999995,
+      "macro_metrics": {
+        "MRR@8": 0.0,
+        "Recall@8": 0.0,
+        "bm25_recall": 0.0,
+        "candidate_recall": 0.0,
+        "dense_recall": 0.0,
+        "nDCG@8": 0.0,
+        "reranker_input_count": 8.0
+      },
+      "observations": 50,
+      "unique_queries": 10,
+      "zero_positive_observations": 50,
+      "zero_positive_queries_all_repeats": 10
+    }
+  },
+  "real_model_effects": "Not Evaluated",
+  "split": "dev"
+}

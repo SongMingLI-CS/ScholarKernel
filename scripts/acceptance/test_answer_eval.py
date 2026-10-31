@@ -5,10 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from answer_eval import aggregate, prepare_requests, score_answer, score_file
+from answer_eval import aggregate, prepare_requests, score_answer, score_file, sha256_canonical_lf
 
 
 class AnswerEvaluationTests(unittest.TestCase):
+    def test_mock_answers_cannot_enter_real_effect_metrics(self):
+        with self.assertRaisesRegex(ValueError, "Simulated"):
+            score_answer({"simulated": True, "answer": "mock [1]", "sources": [], "claims": []}, set())
     def test_prepare_writes_three_controlled_requests_without_answers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -19,6 +22,7 @@ class AnswerEvaluationTests(unittest.TestCase):
             }) + "\n", encoding="utf-8")
             output = root / "requests.jsonl"
             count = prepare_requests(fixture, output, "fixture-model", 1024)
+            expected_taskset = sha256_canonical_lf(fixture)
             rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(count, 3)
         by_variant = {row["variant"]: row for row in rows}
@@ -30,6 +34,7 @@ class AnswerEvaluationTests(unittest.TestCase):
         self.assertIn("share intermediate findings", by_variant["collaborative-multi-agent"]["instruction"])
         self.assertEqual({row["model"] for row in rows}, {"fixture-model"})
         self.assertEqual({row["token_budget"] for row in rows}, {1024})
+        self.assertEqual({row["taskset_sha256"] for row in rows}, {expected_taskset})
 
     def test_scores_resolution_and_manual_support_annotations(self) -> None:
         answer = {

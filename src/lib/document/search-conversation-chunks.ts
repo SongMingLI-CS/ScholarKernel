@@ -9,12 +9,12 @@ import { rerankWithLocalService } from "@/lib/document/rerank-gateway"
 import { logDiagnosticError } from "@/lib/diagnostics"
 import { prisma } from "@/lib/prisma"
 import { fuseAcademicSearchHits } from "@/lib/tools/academic-search-strategy"
+import { normalizeRetrievalDepth, type RetrievalOptions, type RetrievalCandidateTrace } from "@/lib/document/retrieval-depth"
 import type { AcademicSearchHit } from "@/lib/tools/search-tool"
 
 const CHUNK_SCAN_PAGE_SIZE = 256
 const DEFAULT_LOCAL_TOP_K = 8
 const MAX_EVIDENCE_CHARS = 1400
-const RECALL_TOP_K = 28
 const MAX_LAZY_EMBEDDINGS_PER_QUERY = 128
 
 export type LocalDocumentRetrievalStage =
@@ -47,9 +47,11 @@ export async function searchConversationDocumentChunks(
   userId: string,
   conversationId: string,
   query: string,
-  topK = DEFAULT_LOCAL_TOP_K,
-  onStageTiming?: LocalDocumentRetrievalTiming
+  topK: number | RetrievalOptions = DEFAULT_LOCAL_TOP_K,
+  onStageTiming?: LocalDocumentRetrievalTiming,
+  onCandidates?: (trace: RetrievalCandidateTrace) => void
 ): Promise<AcademicSearchHit[]> {
+  const depth = normalizeRetrievalDepth(topK)
   const totalStarted = performance.now()
   const timings: Partial<Record<LocalDocumentRetrievalStage, number>> = {}
   const addTiming = (stage: LocalDocumentRetrievalStage, elapsedMs: number) => {
@@ -170,7 +172,7 @@ export async function searchConversationDocumentChunks(
         const vector = readStoredEmbedding(row.embedding)
         if (!vector) continue
         const score = cosineSimilarity(queryVector, vector)
-        if (Number.isFinite(score)) keepTopRows(denseCandidates, { row, score }, RECALL_TOP_K)
+        if (Number.isFinite(score)) keepTopRows(denseCandidates, { row, score }, depth.retrievalCandidateK)
       }
       addTiming("dense-score", performance.now() - denseStarted)
     }
@@ -195,7 +197,7 @@ export async function searchConversationDocumentChunks(
     const scored = lexicalRerankScoresAgainstCorpus(normalizedQuery, docs, corpus)
     addTiming("bm25-ranking-scan", performance.now() - scoreStarted)
     for (const row of scored) {
-      if (row.score > 0) keepTopRows(lexicalCandidates, { row: candidates[row.index]!, score: row.score }, RECALL_TOP_K)
+      if (row.score > 0) keepTopRows(lexicalCandidates, { row: candidates[row.index]!, score: row.score }, depth.retrievalCandidateK)
     }
   }
 
@@ -221,9 +223,10 @@ export async function searchConversationDocumentChunks(
     retrieverModel: `${queryEmbeddingModel}@${queryEmbeddingRevision}`,
   }))
   const rrfStarted = performance.now()
-  const fused = fuseAcademicSearchHits([lexical, dense], Math.max(1, Math.min(20, topK)))
+  const fused = fuseAcademicSearchHits([lexical, dense], depth.rerankCandidateK)
   addTiming("rrf", performance.now() - rrfStarted)
 
+  const trace = (hits: AcademicSearchHit[], rerankerUsed: boolean, rerankedIds: string[] = []) => onCandidates?.({ ...depth, bm25Ids: lexical.map(hit => hit.chunkId!), denseIds: dense.map(hit => hit.chunkId!), fusedIds: fused.map(hit => hit.chunkId!), finalIds: hits.map(hit => hit.chunkId!), rerankedIds, rerankerUsed })
   const rerankStarted = performance.now()
   try {
     const reranked = await rerankWithLocalService(
@@ -231,9 +234,9 @@ export async function searchConversationDocumentChunks(
       fused.map((hit) => [hit.title, hit.snippet].filter(Boolean).join("\n"))
     )
     if (reranked) {
-      const results = [...reranked.scores]
-        .sort((a, b) => b.score - a.score || a.index - b.index)
-        .slice(0, Math.max(1, Math.min(20, topK)))
+      const rankedScores = [...reranked.scores].sort((a, b) => b.score - a.score || a.index - b.index)
+      const results = rankedScores
+        .slice(0, depth.finalTopK)
         .map((row, index) => ({
           ...fused[row.index]!,
           source_id: String(index + 1),
@@ -243,6 +246,7 @@ export async function searchConversationDocumentChunks(
       addTiming("reranker", performance.now() - rerankStarted)
       addTiming("total", performance.now() - totalStarted)
       for (const [stage, elapsed] of Object.entries(timings)) onStageTiming?.(stage as LocalDocumentRetrievalStage, elapsed!)
+      trace(results, true, rankedScores.map(row => fused[row.index]!.chunkId!))
       return results
     }
   } catch (error) {
@@ -251,5 +255,7 @@ export async function searchConversationDocumentChunks(
   addTiming("reranker", performance.now() - rerankStarted)
   addTiming("total", performance.now() - totalStarted)
   for (const [stage, elapsed] of Object.entries(timings)) onStageTiming?.(stage as LocalDocumentRetrievalStage, elapsed!)
-  return fused
+  const finalHits = fused.slice(0, depth.finalTopK)
+  trace(finalHits, false)
+  return finalHits
 }

@@ -1,0 +1,75 @@
+{
+  "data_kind": "simulated-offline-run-summary",
+  "dry_run": {
+    "groups": 30,
+    "max_input_upper_bound_tokens": 1632,
+    "max_model_calls": 100,
+    "min_input_upper_bound_tokens": 1150,
+    "request_plans": 100,
+    "tokenizer_sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+    "worst_case_micro_cny": 2019200
+  },
+  "effect_metrics": "Not Evaluated",
+  "fixture": {
+    "canonical_lf_sha256": "76948ca51d1b024dd6fe08d503b93c64de3bb69bef0e4f6d647352ca7073d338",
+    "path": "docs/acceptance/fixtures/citation-support-v1.jsonl",
+    "tasks": 10
+  },
+  "generated_at": "2026-10-31T21:55:00+08:00",
+  "mock_run": {
+    "actual_paid_cost_cny": 0,
+    "all_rows_simulated": true,
+    "by_variant": {
+      "collaborative-multi-agent": {
+        "estimated_micro_cny": 128124,
+        "groups": 10,
+        "total_calls": 40
+      },
+      "multi-agent-no-collaboration": {
+        "estimated_micro_cny": 121790,
+        "groups": 10,
+        "total_calls": 40
+      },
+      "single-agent": {
+        "estimated_micro_cny": 60566,
+        "groups": 10,
+        "total_calls": 20
+      }
+    },
+    "estimated_usage_micro_cny": 310480,
+    "groups": 30,
+    "held_micro_cny": 0,
+    "manifest_hash": "81391e986ea92eeb070f08e11e7aa0b9d04d1a2a68018f7cf2ceeb929d3e483d",
+    "requires_live_note": "Mock output is synthetic and must never be scored as a real model answer.",
+    "taskset_hash": "8a2e3174d61714f4b53d3b41d3d337a93841bb058ba76648a83e14b4aa7dec43",
+    "total_model_calls": 100,
+    "unique_tasks": 10
+  },
+  "preflight": {
+    "by_condition": {
+      "collaborative-multi-agent": {
+        "max_calls": 40,
+        "tasks": 10,
+        "worst_case_micro_cny": 807680
+      },
+      "multi-agent-no-collaboration": {
+        "max_calls": 40,
+        "tasks": 10,
+        "worst_case_micro_cny": 807680
+      },
+      "single-agent": {
+        "max_calls": 20,
+        "tasks": 10,
+        "worst_case_micro_cny": 403840
+      }
+    },
+    "groups": 30,
+    "max_calls": 100,
+    "phase": "main",
+    "phase_limit_micro_cny": 3500000,
+    "worst_case_micro_cny": 2019200
+  },
+  "real_model_calls": 0,
+  "real_paid_cost_cny": 0,
+  "run_label": "r2-final-dry-v4 + r2-final-mock-v4 (outside repo)"
+}

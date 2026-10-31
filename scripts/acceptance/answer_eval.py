@@ -51,9 +51,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def sha256_canonical_lf(path: Path) -> str:
+    """Hash text content identically on LF and CRLF checkouts."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def prepare_requests(fixture: Path, output: Path, model: str, budget: int) -> int:
     tasks = read_jsonl(fixture)
-    taskset_hash = sha256_file(fixture)
+    taskset_hash = sha256_canonical_lf(fixture)
     requests: list[dict[str, Any]] = []
     for task in tasks:
         evidence = task.get("evidence")
@@ -71,8 +76,8 @@ def prepare_requests(fixture: Path, output: Path, model: str, budget: int) -> in
         ]
         protocols = {
             "single-agent": "Use one agent to evaluate the supplied evidence and produce the concise answer.",
-            "multi-agent-no-collaboration": "Use separate research and synthesis agents. The synthesis agent must not receive the research agent's intermediate findings; both agents may only use the supplied evidence.",
-            "collaborative-multi-agent": "Use separate research and synthesis agents and share intermediate findings between them. Every factual statement must remain grounded in the supplied evidence.",
+            "multi-agent-no-collaboration": "Use three independent analysis nodes and one synthesis node. The analysis nodes must not receive each other's intermediate findings; synthesis receives all three outputs and may only use the supplied evidence.",
+            "collaborative-multi-agent": "Use three analysis nodes that share intermediate findings in sequence, then a synthesis node. Every factual statement must remain grounded in the supplied evidence.",
         }
         for variant in VARIANTS:
             protocol = protocols[variant]
@@ -93,6 +98,8 @@ def prepare_requests(fixture: Path, output: Path, model: str, budget: int) -> in
 
 
 def score_answer(row: dict[str, Any], allowed_sources: set[str]) -> dict[str, Any]:
+    if row.get("simulated") or row.get("mode") in {"mock", "dry"}:
+        raise ValueError("Simulated answers cannot enter real Citation Support statistics")
     answer = row.get("answer")
     source_rows = row.get("sources")
     claims = row.get("claims")
