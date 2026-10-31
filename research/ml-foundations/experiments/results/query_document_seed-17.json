@@ -1,0 +1,48 @@
+{
+  "batch_size": 64,
+  "data": {
+    "features": [
+      "lexical_overlap",
+      "cosine_like",
+      "bm25_like",
+      "length_penalty"
+    ],
+    "synthetic_pairs": 2048
+  },
+  "device": "cpu",
+  "epochs": 40,
+  "models": {
+    "logistic": {
+      "dev_accuracy": 0.79296875,
+      "dev_bce": 0.4543578028678894,
+      "final_train_bce": 0.4722978174686432,
+      "initial_train_bce": 0.6801910996437073,
+      "parameter_count": 5,
+      "test_accuracy": 0.7734375,
+      "test_bce": 0.46039900183677673,
+      "train_accuracy": 0.7688801884651184
+    },
+    "mlp": {
+      "dev_accuracy": 0.78515625,
+      "dev_bce": 0.4594319760799408,
+      "final_train_bce": 0.4597701132297516,
+      "initial_train_bce": 0.6842942833900452,
+      "parameter_count": 97,
+      "test_accuracy": 0.7734375,
+      "test_bce": 0.46645820140838623,
+      "train_accuracy": 0.779296875
+    }
+  },
+  "optimizer": {
+    "learning_rate": 0.025,
+    "name": "AdamW",
+    "weight_decay": 0.001
+  },
+  "seed": 17,
+  "split_sizes": {
+    "dev": 256,
+    "test": 256,
+    "train": 1536
+  },
+  "torch_version": "2.12.0+cu130"
+}
