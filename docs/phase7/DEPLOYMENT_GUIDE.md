@@ -49,12 +49,13 @@ Playwright CI job 会安装 Chromium；本机也可用已安装的 Chrome 设置
 
 ## GitHub Actions
 
-`.github/workflows/ci.yml` 现在有四个独立 job：
+`.github/workflows/ci.yml` 现在有五个独立 job：
 
 - `quality`：Node 22、TypeScript、ESLint、quality tests 与 workflow tests。
 - `integration`：PostgreSQL 16、11 条 migration、重复 deploy、schema parity、`test:upgrade`。
 - `build`：Node 22 与隔离占位数据库 URL，不启动或连接业务数据库。
 - `browser-tests`：PostgreSQL 16、migration、Playwright Chromium、mock-only E2E。
+- `python-evaluation`：Python 3.12、离线答案评测单测和 compileall；不调用模型。
 
 本地只静态解析 YAML，未运行远端 Actions。代码没有 push，因此 PostgreSQL 16 的迁移兼容性、GitHub runner 实际构建和浏览器 job 都仍需由之后触发的远端运行验证。
 

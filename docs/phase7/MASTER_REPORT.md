@@ -6,7 +6,7 @@
 
 本阶段从远端 Phase 6 commit `62055ecc7ced5738866f1b27b0032e3d31c76ba9` 继续开发，未替换项目或改动原有 checkout。完成 Windows PDF.js 路径修复、跨平台 workflow 测试命令修复、证据约束的同行评审执行器修复、新建会话 Playwright 时序修复，以及 CI 的质量、集成、构建和浏览器任务拆分。
 
-全量本地质量测试 142/142、workflow 8 项通过/1 项按既有规则跳过、类型检查、lint、build、PostgreSQL 18.1 集成测试 29/29、浏览器 E2E 5/5 均通过。实验和 E2E 使用固定 fixture 或本机 mock；没有真实模型调用。Phase 6 的 NFCorpus 检索实验结果在文档中保留并明确标为继承结果，本轮未复算。生产部署、远端 PostgreSQL 16 CI 和独立 PyTorch reranker 仍待外部条件。
+全量本地质量测试 142/142、workflow 8 项通过/1 项按既有规则跳过、类型检查、lint、build、PostgreSQL 18.1 集成测试 29/29、浏览器 E2E 5/5、Python 离线评测单测 5/5 均通过。实验和 E2E 使用固定 fixture 或本机 mock；没有真实模型调用。三条件答案评测工具已实现，但 30 个请求仍为 pending_generation。Phase 6 的 NFCorpus 检索实验结果在文档中保留并明确标为继承结果，本轮未复算。生产部署、远端 PostgreSQL 16 CI 和独立 PyTorch reranker 仍待外部条件。
 
 ## 基线与接管
 
@@ -23,7 +23,8 @@
 3. **证据约束审稿**：检索结果和 citation URL 会进入 Reviewer/Area Chair 上下文；若工作流包含研究检索但没有可核验来源，则阻止依赖文献的同行评审并给出错误原因。检索 `failed` 状态落为错误节点，不伪装为成功。
 4. **错误和取消状态**：peer-review group 的成员失败后不再被循环重新标成 running；部分工作流输出会附带未完成节点错误，避免 Chair 失败被前序 reviewer 文本覆盖。取消错误明确包含 abort 语义。
 5. **Playwright 会话初始化**：会话创建响应监听在点击前注册，验证 POST 成功，并要求返回 ID 与新 URL 的 `c` 参数相同。输入框和发送按钮按界面状态等待；无固定 sleep 或 force click。
-6. **CI 拆分**：新增独立质量、PostgreSQL 集成、生产构建、Playwright jobs；均使用 Node 22。集成和 E2E 服务声明 PostgreSQL 16；push filters 覆盖 `feature/**`。YAML 静态解析出四个 jobs。
+6. **CI 拆分**：新增独立质量、PostgreSQL 集成、生产构建、Playwright、Python 离线答案评测 jobs；Node jobs 使用 Node 22，Python job 使用 Python 3.12。集成和 E2E 服务声明 PostgreSQL 16；push filters 覆盖 `feature/**`。YAML 静态解析出五个 jobs。
+7. **三条件答案评测准备**：scripts/acceptance/answer_eval.py 支持 Single-Agent、无协作 Multi-Agent、协作 Multi-Agent 请求准备及人工标注后评分；固定 10 项任务生成 30 个 pending_generation 请求，测试 5/5。未调用模型，未得出答案质量结论。
 
 ## 按任务域的进展
 
@@ -31,8 +32,8 @@
 |---|---|---|
 | Durable Job / Worker / checkpoint / SSE / cancel / intervention | Phase 6 已有实现继续使用；29 项 PostgreSQL 集成测试和真实本机 Worker + mock E2E 通过。补充了执行器失败状态和恢复 UI 的时序验收。 | 没有压力测试、远端 PG16 或生产 worker 测试；没有另造 lease/fencing 系统。 |
 | Academic RAG | 保留 BM25 的中文友好路径，不以 PostgreSQL `simple` GIN 替换。增加同行评审的来源约束；运行合成规模检索基准。 | 合成 BM25 基准没有 embedding、reranker 或生产并发流量。 |
-| AI Evaluation | 保留 Phase 6 的 SciFact/NFCorpus 方法和局限，单独整理可复核边界。 | 本阶段没有运行新的公开语料评测或 LLM 答案评分。 |
-| PyTorch 研究 | 检查代码与权重恢复路径；结论是当前设备未找到 sibling repo/checkpoint，且未装 PyTorch。 | 未训练、未下载模型、未做 CUDA 推理。 |
+| AI Evaluation | 保留 Phase 6 的 SciFact/NFCorpus 方法和局限；补上可配对的三条件离线答案请求与人工标注评分工具。 | 本阶段没有运行新的公开语料评测或 LLM 答案评分；当前请求均待生成。 |
+| PyTorch 研究 | 项目/下载位置和 GitHub 仓库搜索均未找到 sibling repo 或 checkpoint；隔离 venv 已安装 PyTorch `2.12.0+cu130`，CUDA 可用性检查通过。 | 没有 reranker 代码和权重；未执行模型推理、训练或跨数据集评估。 |
 | 产品使用体验 | 修复新会话 E2E 等待点，保留任务进度、取消、人工干预和引用逻辑。 | 没有无关 UI 改版；没有新加上传/离线状态 UI。 |
 
 ## AI 与 ML 结果
@@ -57,4 +58,4 @@ Phase 6 报告记录 NFCorpus 官方 test 的 3,633 篇语料、323 个 test que
 
 ## 提交与远端状态
 
-变更保存在本地 `feature/phase7-engineering-research`。本阶段没有 push、main merge 或部署；因此本地 CI 配置还没有远端执行记录。详细的命令、平台和通过数见 [TEST_RESULTS.md](TEST_RESULTS.md)，接管信息见 [NEW_DEVICE_HANDOVER.md](../handover/NEW_DEVICE_HANDOVER.md)。
+变更保存在本地 `feature/phase7-engineering-research`。公开仓库已提交 handover / 部署材料中含本机路径、数据库位置和硬件信息，按任务书停止 push；本阶段没有 push、main merge 或部署，当前 Phase 7 SHA 没有远端 Actions 结果。最新远端 Actions run 属于 Phase 6 SHA。详细结果见 [CI_RESULTS.md](CI_RESULTS.md)、[TEST_RESULTS.md](TEST_RESULTS.md)，模型恢复及答案评测边界见 [ML_RECOVERY.md](ML_RECOVERY.md) 与 [AI_VALIDATION.md](AI_VALIDATION.md)。

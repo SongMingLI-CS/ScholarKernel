@@ -44,10 +44,10 @@
 
 ## 独立研究工程与权重
 
-主仓库文档所指的 `ScholarKernel-reranker` sibling 工程在检查过的项目、Downloads 和 Documents 候选路径中均不存在。当前 Python 环境没有 PyTorch；主仓库没有恢复的 checkpoint 文件。NVIDIA 驱动可见不等于 PyTorch CUDA 推理可用，因此本轮没有建立训练环境、下载权重、训练或推理。
+主仓库文档所指的 `ScholarKernel-reranker` sibling 工程在检查过的项目、Downloads 和 Documents 候选路径中均不存在；GitHub 仓库搜索也没有找到该项目，主仓库没有恢复的 checkpoint 文件。随后在隔离 Python 3.12 venv 安装官方 PyTorch `2.12.0+cu130`，`torch.cuda.is_available()` 返回 `True`，识别到 NVIDIA GeForce RTX 4070 Laptop GPU。CUDA runtime 可用不等于旧模型可用；没有恢复模型代码、数据或权重，本轮仍未做 reranker 推理或训练。
 
 仓库中的 [Phase 6 AI 结果](../phase6/AI_RESULTS.md) 和 [ML 研究记录](../upgrade/ML_RESEARCH.md) 保留了旧设备的评测报告与 checkpoint 哈希。这些是被继承的文字和 artifact 记录，不表示本机重新取得了训练源代码或权重；本轮没有复算那些实验。
 
 ## 保留边界
 
-本轮没有 push、force push、合并 main、生产部署、数据删除、攻击模拟或真实模型调用。GitHub Actions 配置已更新，但只有在用户之后提交并触发远端工作流时才能获得真实 CI 结果。当前阶段的本地 commits 和最终 worktree 状态见 [Phase 7 总报告](../phase7/MASTER_REPORT.md)。
+本轮没有 push、force push、合并 main、生产部署、数据删除、攻击模拟或真实模型调用。公开仓库已提交交接/部署文档包含本机路径、数据库位置及硬件信息，按任务书停止公开同步；Phase 7 当前 SHA 没有远端 Actions 结果。当前五个本地 CI jobs 仅经静态 YAML 解析和本地对应命令验证。三条件答案评测工具已准备 30 条 pending_generation 请求，但没有答案评分。详细结论见 [Phase 7 总报告](../phase7/MASTER_REPORT.md)、[最终交付](../phase7/FINAL_DELIVERY.md)、[CI 结果](../phase7/CI_RESULTS.md)、[ML 恢复](../phase7/ML_RECOVERY.md) 和 [AI 验收](../phase7/AI_VALIDATION.md)。

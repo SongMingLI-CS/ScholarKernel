@@ -14,10 +14,12 @@
 | `npx tsc --noEmit` | 通过 | 单独执行；另一次与 `prisma generate` 并行时有临时文件缺失，生成结束后顺序复跑通过。 |
 | `npm run lint` | 通过 | ESLint 无告警输出。 |
 | `npm run build` | 通过 | Next.js 16.2.4；有既存 middleware-to-proxy 弃用提示。构建使用未创建的占位 DB URL，没有连接生产或业务数据库。 |
-| `npm run test:e2e` | **5 passed** | Playwright Chromium 项目、Chrome 158；全新 `scholar_phase7_e2e_final` 隔离 DB；Worker 与模型端点为 mock。 |
+| `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e -- --workers=1` | **5 passed** | Playwright Chrome 158；全新 PostgreSQL 18.1 隔离 DB；Worker 与模型端点为 mock。Windows 默认 5 worker 并行时出现 2 项超时，单 worker 重跑通过；GitHub runner 在 `CI=true` 下也使用 1 worker。 |
 | `npx prisma migrate status` | 通过 | 11 条迁移已应用。 |
 | `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` | 通过 | `No difference detected.` |
-| CI YAML 静态解析 | 通过 | 解析出 `quality`、`integration`、`build`、`browser-tests` 四个 jobs。不是 GitHub Actions 运行结果。 |
+| Python answer-eval 单测 | **5 passed** | `python scripts/acceptance/test_answer_eval.py -v`；覆盖三组条件、人工标注计分、旧 `multi-agent` 标签兼容与配对完整性。 |
+| Python syntax check | 通过 | `python -m compileall -q scripts/acceptance`。 |
+| CI YAML 静态解析 | 通过 | 解析出 `quality`、`integration`、`build`、`browser-tests`、`python-evaluation` 五个 jobs。不是 GitHub Actions 运行结果。 |
 
 ## RAG 合成性能记录
 
@@ -25,11 +27,11 @@
 
 | chunk 数 | 查询 p50 | 查询 p95 | 索引构建与插入 |
 |---:|---:|---:|---:|
-| 100 | 10.46 ms | 11.38 ms | 21.93 ms |
-| 1,000 | 44.05 ms | 49.67 ms | 181.92 ms |
-| 5,000 | 304.59 ms | 357.03 ms | 781.56 ms |
+| 100 | 9.82 ms | 11.06 ms | 20.22 ms |
+| 1,000 | 56.56 ms | 64.72 ms | 175.07 ms |
+| 5,000 | 155.87 ms | 168.67 ms | 872.83 ms |
 
-最新一次独立串行运行记录如上；此前并行运行结果较低，单次合成测试存在运行间波动。最新测试报告的查询 p95 RSS 增量分别为约 1.4 MB、2.4 MB、7.4 MB。该 benchmark 帮助观察当前实现的规模趋势，不可外推到生产硬件、并发请求或混合检索延迟。
+最新一次 PostgreSQL 集成套件串行运行记录如上；与此前重复运行相比，查询时间有明显波动。该 benchmark 帮助观察当前实现的规模趋势，不可外推到生产硬件、并发请求或混合检索延迟。
 
 ## Browser / fixture 边界
 
@@ -39,4 +41,4 @@ E2E 使用本地 PostgreSQL 和实际 Next 路由/Worker；模型由本机 HTTP 
 
 ## 远端验收状态
 
-没有触发 GitHub Actions，因为本任务未 push。CI YAML 已静态解析，但 Node 22 / PostgreSQL 16 容器 / Playwright browser job 的远端结果均**尚未验证**。本机只有 PostgreSQL 18.1；不能用本地结果代表 PostgreSQL 16 兼容性。
+Phase 7 SHA 没有触发 GitHub Actions：推送审查在已提交 handover 文档中发现本机路径与硬件细节，按任务书停止公开同步。CI YAML 已静态解析，但 Node 22 / PostgreSQL 16 容器 / Playwright browser job 的 Phase 7 远端结果均**尚未验证**。本机只有 PostgreSQL 18.1；不能用本地结果代表 PostgreSQL 16 兼容性。
