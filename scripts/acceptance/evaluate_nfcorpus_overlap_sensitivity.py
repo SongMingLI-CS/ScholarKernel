@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+from retrieval_metrics import PROTOCOL, query_metrics, rescore_rows
+
 import argparse
 import hashlib
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,7 @@ from evaluate_nfcorpus import paired_bootstrap, read_jsonl, score_summary
 
 
 def run(dataset_dir: Path, research_root: Path, predictions_dir: Path, output_dir: Path) -> dict[str, Any]:
-    sys.path.insert(0, str(research_root.resolve() / "src"))
-    from metrics import query_metrics
+    # research_root is retained only for CLI compatibility; metrics are repository-owned.
 
     metadata = json.loads((predictions_dir / "metrics.json").read_text(encoding="utf-8"))
     near_matches = metadata["overlap_audit"]["corpus_overlap"]["simhash_near_duplicates_hamming_at_most_3"]
@@ -49,10 +49,12 @@ def run(dataset_dir: Path, research_root: Path, predictions_dir: Path, output_di
         for row in read_jsonl(predictions_dir / f"{system}.jsonl"):
             query_id = str(row["query_id"])
             original_qrels = {str(doc_id): int(relevance) for doc_id, relevance in row["qrels"].items()}
+            if original_qrels != qrels.get(query_id):
+                raise ValueError(f"saved qrels differ from test.tsv for {query_id}")
             if set(original_qrels) & overlap_ids:
                 excluded_annotated_query_ids.add(query_id)
             clean_qrels = {doc_id: relevance for doc_id, relevance in original_qrels.items() if doc_id not in overlap_ids}
-            if not clean_qrels:
+            if not any(grade > 0 for grade in clean_qrels.values()):
                 continue
             included_query_ids.add(query_id)
             ranking = [item for item in row["ranking"] if str(item["doc_id"]) not in overlap_ids]
@@ -93,9 +95,9 @@ def run(dataset_dir: Path, research_root: Path, predictions_dir: Path, output_di
         key: sum(float(systems[system][key]) for system in fine_systems) / len(fine_systems)
         for key in metric_keys
     }
-    full_seed_rows = {system: read_jsonl(predictions_dir / f"{system}.jsonl") for system in fine_systems}
-    full_pretrained_rows = read_jsonl(predictions_dir / "hybrid-rerank-pretrained.jsonl")
-    full_bm25_rows = read_jsonl(predictions_dir / "bm25.jsonl")
+    full_seed_rows = {system: rescore_rows(read_jsonl(predictions_dir / f"{system}.jsonl")) for system in fine_systems}
+    full_pretrained_rows = rescore_rows(read_jsonl(predictions_dir / "hybrid-rerank-pretrained.jsonl"))
+    full_bm25_rows = rescore_rows(read_jsonl(predictions_dir / "bm25.jsonl"))
     full_query_ids = [str(row["query_id"]) for row in full_pretrained_rows]
     if any([str(row["query_id"]) for row in rows] != full_query_ids for rows in full_seed_rows.values()):
         raise ValueError("full-test reranker predictions do not share the same query order")
@@ -106,11 +108,12 @@ def run(dataset_dir: Path, research_root: Path, predictions_dir: Path, output_di
     full_pretrained_ndcg = [float(row["metrics"].get("nDCG@10", 0.0)) for row in full_pretrained_rows]
     full_bm25_ndcg = [float(row["metrics"].get("nDCG@10", 0.0)) for row in full_bm25_rows]
     full_seed_mean_metrics = {
-        key: sum(float(metadata["systems"][system][key]) for system in fine_systems) / len(fine_systems)
+        key: sum(float(score_summary(full_seed_rows[system])[key]) for system in fine_systems) / len(fine_systems)
         for key in metric_keys
     }
 
     result = {
+        "metric_protocol": PROTOCOL,
         "status": "post-hoc sensitivity analysis; original NFCorpus full-test metrics remain in metrics.json",
         "corpus_overlap_filter": {
             "excluded_nfcorpus_document_ids": sorted(overlap_ids),

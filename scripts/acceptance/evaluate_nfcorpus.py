@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from retrieval_metrics import PROTOCOL, query_metrics
+
 import argparse
 import hashlib
 import json
@@ -14,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 
 
 def sha256_file(path: Path) -> str:
@@ -164,7 +165,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     research_root = args.research_root.resolve()
     sys.path.insert(0, str(research_root / "src"))
     from bm25 import BM25Index
-    from metrics import query_metrics
     from model_utils import (
         CROSS_ENCODER_MODEL_ID, CROSS_ENCODER_REVISION,
         EMBEDDING_MODEL_ID, EMBEDDING_REVISION,
@@ -297,6 +297,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     overlap = overlap_report(dataset_dir, research_root, queries, corpus)
     archive_path = dataset_dir.parents[1] / "nfcorpus.zip"
     metadata = {
+        "metric_protocol": PROTOCOL,
         "dataset": "BEIR NFCorpus official test split",
         "dataset_archive_sha256": sha256_file(archive_path) if archive_path.exists() else None,
         "corpus_jsonl_sha256": sha256_file(dataset_dir / "corpus.jsonl"),

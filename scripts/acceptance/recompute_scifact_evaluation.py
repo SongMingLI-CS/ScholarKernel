@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from retrieval_metrics import PROTOCOL, query_metrics
+
 import argparse
 import hashlib
 import json
@@ -39,25 +41,7 @@ def directory_sha256(path: Path) -> str:
 
 
 def score_query(ranked_ids: list[str], qrels: dict[str, int]) -> dict[str, Any]:
-    if not qrels:
-        return {"eligible": False}
-    relevant = set(qrels)
-    ranks = [index + 1 for index, doc_id in enumerate(ranked_ids) if doc_id in relevant]
-    first_rank = min(ranks) if ranks else None
-    dcg = sum(
-        (2 ** qrels.get(doc_id, 0) - 1) / math.log2(index + 2)
-        for index, doc_id in enumerate(ranked_ids[:10])
-    )
-    idcg = sum(1 / math.log2(index + 2) for index in range(min(len(relevant), 10)))
-    result: dict[str, Any] = {
-        "eligible": True,
-        "no_relevant_in_top20": not any(doc_id in relevant for doc_id in ranked_ids[:20]),
-        "MRR@10": 1 / first_rank if first_rank is not None and first_rank <= 10 else 0.0,
-        "nDCG@10": dcg / idcg if idcg else 0.0,
-    }
-    for cutoff in (5, 10, 20):
-        result[f"Recall@{cutoff}"] = len(set(ranked_ids[:cutoff]) & relevant) / len(relevant)
-    return result
+    return query_metrics(ranked_ids, qrels)
 
 
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -245,6 +229,7 @@ def main() -> None:
     }
 
     result = {
+        "metric_protocol": PROTOCOL,
         "repository": str(root),
         "dataset": {
             "archive_sha256_matches_manifest": sha256(archive) == manifest["archive_sha256"],

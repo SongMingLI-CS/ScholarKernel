@@ -1,5 +1,7 @@
 # ScholarKernel Phase 6 AI 评测结果
 
+> 评测修正：本文件保留历史记录。下列 graded nDCG 及其置信区间使用了不一致的 DCG/IDCG gain，已被 [Reranker 评测修正](../research/RERANKER_EVALUATION_CORRECTION.md) 和版本化重算数据取代；原始排名未修改。
+
 评测日期：2026-10-31。所有检索模型从本地缓存离线加载；未调用外部模型 API。结果只说明固定公开数据与本机环境上的检索表现，不等于 ScholarKernel 用户 PDF 的问答质量。
 
 ## 状态摘要
