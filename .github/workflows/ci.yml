@@ -152,3 +152,21 @@ jobs:
 
       - name: Browser tests
         run: npm run test:e2e
+
+  python-evaluation:
+    name: Python offline answer-evaluation tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Answer-evaluation unit tests
+        run: python scripts/acceptance/test_answer_eval.py -v
+
+      - name: Python syntax check
+        run: python -m compileall -q scripts/acceptance
