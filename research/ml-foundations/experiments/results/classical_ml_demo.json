@@ -1,0 +1,48 @@
+{
+  "experiments": {
+    "kmeans": {
+      "cluster_sizes": [
+        49,
+        50,
+        51
+      ],
+      "inertia": 29.27633463633144,
+      "k": 3,
+      "rows": 150
+    },
+    "linear_regression": {
+      "numpy_coef": [
+        1.4862395518631257
+      ],
+      "numpy_test_mse": 0.05373913437045251,
+      "sklearn_coef": [
+        1.4862395518631255
+      ],
+      "sklearn_test_mse": 0.05373913437045259,
+      "test_rows": 20,
+      "train_rows": 80
+    },
+    "logistic_regression": {
+      "numpy_final_train_bce": 0.14649285288148167,
+      "numpy_test_accuracy": 0.9666666666666667,
+      "sklearn_test_accuracy": 0.9666666666666667,
+      "test_rows": 30,
+      "train_rows": 90
+    },
+    "pca": {
+      "components": 1,
+      "explained_variance_ratio": 0.744485660696684,
+      "rows": 120
+    }
+  },
+  "outputs": {
+    "figure": "classical_ml_demo.png",
+    "metrics": "classical_ml_demo.json"
+  },
+  "seed": 20261031,
+  "synthetic_only": true,
+  "versions": {
+    "numpy": "2.5.4",
+    "scikit_learn": "1.9.1"
+  }
+}

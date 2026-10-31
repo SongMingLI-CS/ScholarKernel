@@ -1,0 +1,142 @@
+{
+  "algorithm_count": 16,
+  "algorithms": {
+    "adaboost": {
+      "example_prediction": 1,
+      "implementation": "AdaBoostClassifier",
+      "status": "fitted",
+      "test_accuracy": 0.9777777777777777,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "catboost": {
+      "dependency": "catboost",
+      "status": "skipped_optional_dependency"
+    },
+    "dbscan": {
+      "adjusted_rand_index": 1.0,
+      "cluster_count_excluding_noise": 3,
+      "noise_rows": 0,
+      "rows": 180,
+      "status": "fitted"
+    },
+    "decision_tree": {
+      "example_prediction": 1,
+      "implementation": "DecisionTreeClassifier",
+      "status": "fitted",
+      "test_accuracy": 0.9555555555555556,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "gradient_boosting": {
+      "example_prediction": 1,
+      "implementation": "GradientBoostingClassifier",
+      "status": "fitted",
+      "test_accuracy": 0.9666666666666667,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "hierarchical_clustering": {
+      "adjusted_rand_index": 1.0,
+      "cluster_count_excluding_noise": 3,
+      "noise_rows": 0,
+      "rows": 180,
+      "status": "fitted"
+    },
+    "kmeans": {
+      "adjusted_rand_index": 1.0,
+      "cluster_count_excluding_noise": 3,
+      "noise_rows": 0,
+      "rows": 180,
+      "status": "fitted"
+    },
+    "knn": {
+      "example_prediction": 1,
+      "implementation": "Pipeline",
+      "status": "fitted",
+      "test_accuracy": 0.9777777777777777,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "linear_regression": {
+      "example_prediction": -28.728615708221376,
+      "status": "fitted",
+      "test_mse": 288.67308442616746
+    },
+    "logistic_regression": {
+      "example_prediction": 1,
+      "implementation": "Pipeline",
+      "status": "fitted",
+      "test_accuracy": 0.9777777777777777,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "naive_bayes": {
+      "example_prediction": 1,
+      "implementation": "GaussianNB",
+      "status": "fitted",
+      "test_accuracy": 0.9555555555555556,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "pca": {
+      "example_projection": [
+        -2.22596570257641,
+        1.1496301170424381
+      ],
+      "explained_variance_ratio": [
+        0.4445886473291291,
+        0.3906034671679463
+      ],
+      "status": "fitted",
+      "test_rows": 60,
+      "train_rows": 180
+    },
+    "random_forest": {
+      "example_prediction": 1,
+      "implementation": "RandomForestClassifier",
+      "status": "fitted",
+      "test_accuracy": 0.9777777777777777,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "ridge_lasso": {
+      "lasso_coef": [
+        13.422970845805322
+      ],
+      "lasso_test_mse": 287.1504824581303,
+      "ridge_coef": [
+        15.290422157590758
+      ],
+      "ridge_test_mse": 288.26623550693324,
+      "status": "fitted"
+    },
+    "svm": {
+      "example_prediction": 1,
+      "implementation": "Pipeline",
+      "status": "fitted",
+      "test_accuracy": 0.9777777777777777,
+      "test_rows": 90,
+      "train_rows": 270
+    },
+    "xgboost": {
+      "dependency": "xgboost",
+      "status": "skipped_optional_dependency"
+    }
+  },
+  "notes": [
+    "All fit/predict inputs are generated in this script; no external corpus or checkpoint is used.",
+    "XGBoost and CatBoost run only when their separate optional packages are installed.",
+    "The gallery is a teaching smoke experiment, not a hyperparameter benchmark."
+  ],
+  "outputs": {
+    "figure": "classical_algorithm_gallery.png",
+    "metrics": "classical_algorithm_gallery.json"
+  },
+  "seed": 20261031,
+  "synthetic_only": true,
+  "versions": {
+    "numpy": "2.5.4",
+    "scikit_learn": "1.9.1"
+  }
+}
