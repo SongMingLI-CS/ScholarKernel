@@ -1,0 +1,78 @@
+{
+  "authorization": "explicit user reply: only one task x three conditions, at most ten internal calls, CNY 0.50, no remaining tasks",
+  "task_id": "scifact-dev-3",
+  "real_groups": 3,
+  "real_model_calls": 10,
+  "remaining_groups_not_run": 27,
+  "account_invoice_verified": false,
+  "actual_invoice_cost_cny": null,
+  "usage_peak_conservative_cost_cny": 0.025854,
+  "peak_cache_assumption": "all observed input was cache miss",
+  "real_effect_metrics": "Not Evaluated; human claims/labels pending",
+  "conditions": [
+    {
+      "condition": "single-agent",
+      "calls": 2,
+      "prompt_tokens": 583,
+      "completion_tokens": 291,
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 583,
+      "estimated_peak_micro_cny": 3494,
+      "latency_ms": 3433.2383000000846,
+      "models": [
+        "deepseek-flash"
+      ],
+      "system_fingerprints": [
+        "bc19ba97cbe016479903222bb1578db6"
+      ],
+      "max_input_tokens_observed": 380,
+      "max_output_tokens_observed": 165,
+      "max_counted_input_bound": 2547
+    },
+    {
+      "condition": "multi-agent-no-collaboration",
+      "calls": 4,
+      "prompt_tokens": 1586,
+      "completion_tokens": 856,
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 1586,
+      "estimated_peak_micro_cny": 10020,
+      "latency_ms": 7592.213899999479,
+      "models": [
+        "deepseek-flash"
+      ],
+      "system_fingerprints": [
+        "bc19ba97cbe016479903222bb1578db6"
+      ],
+      "max_input_tokens_observed": 985,
+      "max_output_tokens_observed": 481,
+      "max_counted_input_bound": 5452
+    },
+    {
+      "condition": "collaborative-multi-agent",
+      "calls": 4,
+      "prompt_tokens": 2274,
+      "completion_tokens": 974,
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 2274,
+      "estimated_peak_micro_cny": 12340,
+      "latency_ms": 7912.386899999547,
+      "models": [
+        "deepseek-flash"
+      ],
+      "system_fingerprints": [
+        "bc19ba97cbe016479903222bb1578db6"
+      ],
+      "max_input_tokens_observed": 1020,
+      "max_output_tokens_observed": 353,
+      "max_counted_input_bound": 5586
+    }
+  ],
+  "source_sha256": {
+    "results.jsonl": "7b445555488d2d03e5a594d5c2bbf83db3509ea0f66c097a6042cbbd4ee304b5",
+    "manifest.json": "4c551225983d8bb0176340e2be399f245272c0543b349128e8ff0577d1181b06",
+    "budget-summary.json": "0005987a5a7d422a8b282fdb7ce616de41c2cff28946af8fe69e8c13ec778d50",
+    "annotations.jsonl": "d64ce977c5bb90b6ee254efc9a92dfa70066f0b6dd216eaf9d993bb386b27d75",
+    "annotation-key.json": "5553b2ec2d6d8e5e097d0635352c18d3281696cda6d2a777759838d797fbe034"
+  }
+}

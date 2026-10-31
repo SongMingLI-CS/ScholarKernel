@@ -1,0 +1,14 @@
+{
+  "304507dc2a99665a6d6e": {
+    "task_id": "scifact-dev-3",
+    "variant": "multi-agent-no-collaboration"
+  },
+  "8089d6e97998af27b384": {
+    "task_id": "scifact-dev-3",
+    "variant": "single-agent"
+  },
+  "fdf3eae1ceeb9f592467": {
+    "task_id": "scifact-dev-3",
+    "variant": "collaborative-multi-agent"
+  }
+}

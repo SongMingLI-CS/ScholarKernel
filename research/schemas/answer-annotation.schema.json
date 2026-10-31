@@ -2,12 +2,138 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "R2 human evidence annotations (not model predictions)",
   "type": "object",
-  "required": ["blind_id", "task_id", "answer", "sources", "claims", "annotator_id", "annotation_status", "simulated"],
+  "required": [
+    "blind_id",
+    "task_id",
+    "answer",
+    "sources",
+    "claims",
+    "annotator_id",
+    "annotation_status",
+    "simulated"
+  ],
   "properties": {
-    "blind_id": {"type": "string"}, "task_id": {"type": "string"}, "answer": {"type": "string"},
-    "simulated": {"type": "boolean"}, "annotator_id": {"type": ["string", "null"]},
-    "annotation_status": {"enum": ["pending", "complete", "disputed", "adjudicated"]},
-    "sources": {"type": "array", "items": {"type": "object", "required": ["citation_token", "source_id", "text"], "properties": {"citation_token": {"type": "string"}, "source_id": {"type": "string"}, "text": {"type": "string"}, "page_number": {"type": ["integer", "null"]}}}},
-    "claims": {"type": "array", "items": {"type": "object", "required": ["claim_id", "text", "factual", "citations", "support_label"], "properties": {"claim_id": {"type": "string"}, "text": {"type": "string"}, "factual": {"type": "boolean"}, "citations": {"type": "array", "items": {"type": "string"}}, "support_label": {"enum": ["supported", "partially_supported", "contradicted", "insufficient_evidence"]}, "evidence_span": {"type": "string"}, "disagreement_note": {"type": "string"}}}}
+    "blind_id": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "answer": {
+      "type": "string"
+    },
+    "simulated": {
+      "type": "boolean"
+    },
+    "annotator_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "annotation_status": {
+      "enum": [
+        "pending",
+        "complete",
+        "disputed",
+        "adjudicated"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "citation_token",
+          "source_id",
+          "text"
+        ],
+        "properties": {
+          "citation_token": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "page_number": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "claim_id",
+          "text",
+          "factual",
+          "citations",
+          "support_label"
+        ],
+        "properties": {
+          "claim_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "factual": {
+            "type": "boolean"
+          },
+          "citations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "token",
+                "source_id",
+                "evidence_relation"
+              ],
+              "properties": {
+                "token": {
+                  "type": "string"
+                },
+                "source_id": {
+                  "type": "string"
+                },
+                "evidence_relation": {
+                  "enum": [
+                    "supported",
+                    "partially_supported",
+                    "contradicted",
+                    "insufficient_evidence"
+                  ]
+                },
+                "evidence_span": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "support_label": {
+            "enum": [
+              "supported",
+              "partially_supported",
+              "contradicted",
+              "insufficient_evidence"
+            ]
+          },
+          "evidence_span": {
+            "type": "string"
+          },
+          "disagreement_note": {
+            "type": "string"
+          }
+        }
+      }
+    }
   }
 }

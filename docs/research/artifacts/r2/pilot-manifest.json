@@ -1,0 +1,84 @@
+{
+  "config": {
+    "automatic_paid_retry": false,
+    "base_url": "https://api.deepseek.com",
+    "budget": {
+      "hard_target_micro_cny": 500000,
+      "main_limit_micro_cny": 0,
+      "pilot_limit_micro_cny": 500000,
+      "planned_limit_micro_cny": 500000,
+      "uncertainty_reserve_micro_cny": 0
+    },
+    "call_limits": {
+      "collaborative-multi-agent": 4,
+      "multi-agent-no-collaboration": 4,
+      "single-agent": 2
+    },
+    "effective_top_p": 1,
+    "execution_scope": "one-task-three-conditions-ten-calls-only",
+    "expected_version": "DeepSeek-V4.1-Flash-1017",
+    "experiment_id": "r2-authorized-one-task-pilot-20261031",
+    "external_fetch": false,
+    "external_web_search": false,
+    "live_enabled": true,
+    "max_groups": 3,
+    "max_input_tokens_per_call": 6000,
+    "max_output_tokens_per_call": 1024,
+    "model": "deepseek-flash",
+    "parallel_experiment_requests": 1,
+    "pricing": {
+      "cache_policy": "all input cache miss",
+      "currency": "CNY",
+      "input_micro_cny_per_token": 2,
+      "output_micro_cny_per_token": 8,
+      "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+      "verified_date": "2026-10-31"
+    },
+    "provider": "deepseek",
+    "reasoning_effort": "none",
+    "request_timeout_seconds": 120,
+    "require_explicit_execution_authorization": true,
+    "stream": false,
+    "temperature": 0,
+    "thinking": {
+      "type": "disabled"
+    },
+    "tokenizer_version_alignment": "official-v4-demo; V4.1-1017 chat framing alignment requires confirmation before live"
+  },
+  "fixture_canonical_lf_sha256": "76948ca51d1b024dd6fe08d503b93c64de3bb69bef0e4f6d647352ca7073d338",
+  "implementation_hash": "51ed5319a66e872eb4d1c6d1aff7bb166bc3ffdb53215d6c3ca11cb6b67dfe1a",
+  "manifest_hash": "9662fc6f787c4d7907e3e8ab23ea306f4435ef8ceb9571185369dd693189b3f7",
+  "mode": "live",
+  "phase": "pilot",
+  "preflight": {
+    "by_condition": {
+      "collaborative-multi-agent": {
+        "max_calls": 4,
+        "tasks": 1,
+        "worst_case_micro_cny": 80768
+      },
+      "multi-agent-no-collaboration": {
+        "max_calls": 4,
+        "tasks": 1,
+        "worst_case_micro_cny": 80768
+      },
+      "single-agent": {
+        "max_calls": 2,
+        "tasks": 1,
+        "worst_case_micro_cny": 40384
+      }
+    },
+    "groups": 3,
+    "max_calls": 10,
+    "phase": "pilot",
+    "phase_limit_micro_cny": 500000,
+    "worst_case_micro_cny": 201920
+  },
+  "prompt_hash": "380c8916c8dc760e67feb5796f582b4c8528a7d7d80dc9a4a228b67e66d6aac7",
+  "simulated": false,
+  "snapshot_hash": "c5039e463256e55ad1f61f15393c807dbc3974eca3b8ca34e6be19464e923a28",
+  "taskset_hash": "2dcd6f368a3a8143ee03adf4c54aac5f99a0b47f487858481f53559076528876",
+  "tokenizer_sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+  "topology_hash": "36bff9837f50357f4832ffb4fd116e02cfca5632bc141dc17f3c1055d09c7309",
+  "transport": "deepseek-chat-completions"
+}

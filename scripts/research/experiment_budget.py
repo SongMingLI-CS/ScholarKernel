@@ -73,7 +73,7 @@ class BudgetGuard:
             raise RuntimeError('Incomplete or unsupported provider response')
         usage = response.get('usage')
         allowed = (self.config['model'], self.config['expected_version'])
-        if response.get('model') not in allowed or response.get('tool_calls') or response.get('server_tool_usage'):
+        if response.get('model') not in allowed or response.get('tool_calls') or response.get('server_tool_usage') or response.get('reasoning_content'):
             raise RuntimeError('Model changed or unexpected tool usage')
         if not isinstance(usage, dict): raise RuntimeError('Missing provider usage')
         inp, out = usage.get('prompt_tokens'), usage.get('completion_tokens')

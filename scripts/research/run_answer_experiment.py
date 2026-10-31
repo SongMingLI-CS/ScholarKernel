@@ -2,6 +2,7 @@
 """Offline-first answer-grounding experiment runner with a triple-gated live transport."""
 from __future__ import annotations
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import urllib.request
 from experiment_budget import BudgetGuard
 
 ROOT = Path(__file__).resolve().parents[2]
+LIVE_PILOT_ROOT = ROOT.parent / 'r2-authorized-one-task-pilot'
 TOPOLOGIES = {
     'single-agent': [('analyst', []), ('answer', ['analyst'])],
     'multi-agent-no-collaboration': [('analyst', []), ('checker', []), ('reviewer', []), ('answer', ['analyst', 'checker', 'reviewer'])],
@@ -101,6 +103,11 @@ class MockProvider:
         return response
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError('Redirect refused; no credentials forwarded')
+
+
 class LiveProvider:
     """Official DeepSeek Chat Completions transport with no retry and no server tools."""
     simulated = False
@@ -110,7 +117,9 @@ class LiveProvider:
         if not api_key:
             raise PermissionError('Missing DEEPSEEK_API_KEY')
         self._api_key = api_key
+        if base_url != 'https://api.deepseek.com': raise ValueError('Only the official DeepSeek endpoint is allowed')
         self._endpoint = base_url.rstrip('/') + '/chat/completions'
+        self._opener = urllib.request.build_opener(NoRedirect())
         self._timeout = timeout_seconds
         self.calls = 0
 
@@ -124,11 +133,11 @@ class LiveProvider:
             headers={'Authorization': 'Bearer ' + self._api_key, 'Content-Type': 'application/json', 'Accept': 'application/json'},
         )
         try:
-            with urllib.request.urlopen(http_request, timeout=self._timeout) as response:
-                raw = response.read()
+            with self._opener.open(http_request, timeout=self._timeout) as response:
+                raw = response.read(2_000_001)
+                if len(raw) > 2_000_000: raise RuntimeError('Oversized model response')
         except urllib.error.HTTPError as error:
-            detail = error.read(500).decode('utf-8', 'replace')
-            raise RuntimeError(f'DeepSeek HTTP {error.code}: {detail}') from error
+            raise RuntimeError(f'DeepSeek HTTP {error.code}; response body suppressed') from None
         except (urllib.error.URLError, TimeoutError) as error:
             raise RuntimeError('DeepSeek request ended without a complete response') from error
         try:
@@ -150,6 +159,8 @@ class LiveProvider:
             'simulated': False,
             'finish_reason': choice.get('finish_reason'),
             'tool_calls': message.get('tool_calls'),
+            'reasoning_content': message.get('reasoning_content'),
+            'response_id': data.get('id'),
             'server_tool_usage': data.get('server_tool_usage'),
         }
 
@@ -163,7 +174,14 @@ def write_json(path, value):
 def run_experiment(config, output_dir, counter, provider=None, task_limit=10, mode='mock', phase='main', live_authorization=False, live_key=None):
     validate_config(config)
     if mode not in ('dry', 'mock', 'live'): raise ValueError('Unknown experiment mode')
-    if mode == 'live': require_live(live_authorization, live_key, config)
+    if mode == 'live':
+        require_live(live_authorization, live_key, config)
+        if task_limit != 1 or phase != 'pilot' or config.get('execution_scope') != 'one-task-three-conditions-ten-calls-only':
+            raise PermissionError('Authorization is only for one task, three conditions and at most ten calls')
+        if Path(output_dir).resolve() != LIVE_PILOT_ROOT.resolve():
+            raise PermissionError('Live Pilot is pinned to one shared checkpoint directory')
+        if config['max_groups'] != 3 or config['budget']['planned_limit_micro_cny'] > 500000 or config['budget']['hard_target_micro_cny'] > 500000 or config['budget']['pilot_limit_micro_cny'] > 500000:
+            raise PermissionError('Live Pilot budget must be capped at CNY 0.50')
     simulated = mode != 'live'
     output_dir = Path(output_dir).resolve()
     if output_dir == ROOT or any(parent == ROOT / 'docs' for parent in (output_dir, *output_dir.parents)):
@@ -237,10 +255,14 @@ def run_experiment(config, output_dir, counter, provider=None, task_limit=10, mo
                     except BaseException as error:
                         guard.stop(group_id, node, uncertain=True)
                         failed = guard.snapshot()
+                        failed['simulated'] = simulated
                         failed['actual_paid_cost_cny'] = 0 if simulated else None
                         failed['billing_status'] = 'simulated_no_charge' if simulated else 'reservation_held_pending_reconciliation'
                         write_json(output_dir / 'budget-summary.json', failed)
                         raise RuntimeError('Request unresolved; reservation held, no automatic retry') from error
+                    if response.get('finish_reason') != 'stop':
+                        guard.stop(group_id, uncertain=False)
+                        raise RuntimeError('Truncated or partial answer; Pilot stopped without retry')
                     outputs[node] = response['content']
                     trace.append({'node': node, 'shared_from': parents, 'messages': messages, 'prompt_hash': digest(messages), 'request_hash': digest(request),
                                   'response': response, 'token_counts': counts, 'estimated_micro_cny': cost, 'latency_ms': (time.perf_counter()-call_started)*1000, 'simulated': simulated})
@@ -257,6 +279,7 @@ def run_experiment(config, output_dir, counter, provider=None, task_limit=10, mo
         temp.write_text(''.join(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n' for row in results), encoding='utf-8')
         os.replace(temp, output_dir / 'results.jsonl')
         summary = guard.snapshot()
+        summary['simulated'] = simulated
         summary['actual_paid_cost_cny'] = 0 if simulated else None
         summary['billing_status'] = 'simulated_no_charge' if simulated else 'estimate_only_pending_provider_invoice'
         write_json(output_dir / 'budget-summary.json', summary)
@@ -285,11 +308,15 @@ def main():
     parser.add_argument('--tokenizer', type=Path)
     parser.add_argument('--task-limit', type=int, default=10)
     parser.add_argument('--phase', choices=('main', 'pilot'), default='main')
+    parser.add_argument('--key-stdin', action='store_true', help='Read a key without echo; never place it on the command line')
     parser.add_argument('--live-authorized', action='store_true', help='Explicit paid-execution authorization; also requires live_enabled=true and DEEPSEEK_API_KEY')
     args = parser.parse_args()
     if not args.tokenizer: parser.error('--tokenizer must refer to the official local tokenizer.json')
     config = load_config(args.config)
     key = os.environ.get('DEEPSEEK_API_KEY') if args.mode == 'live' else None
+    if args.key_stdin:
+        if args.mode != 'live': parser.error('--key-stdin is only for the authorized Pilot')
+        key = getpass.getpass('DeepSeek key (not echoed): ')
     if args.mode == 'live':
         require_live(args.live_authorized, key, config)
         provider = LiveProvider(key, config['base_url'], config.get('request_timeout_seconds', 120))

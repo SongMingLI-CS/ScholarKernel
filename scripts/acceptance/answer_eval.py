@@ -98,6 +98,8 @@ def prepare_requests(fixture: Path, output: Path, model: str, budget: int) -> in
 
 
 def score_answer(row: dict[str, Any], allowed_sources: set[str]) -> dict[str, Any]:
+    if row.get("annotation_status") in {"pending", "disputed"}:
+        raise ValueError("Human evidence annotation must be completed before effect scoring")
     if row.get("simulated") or row.get("mode") in {"mock", "dry"}:
         raise ValueError("Simulated answers cannot enter real Citation Support statistics")
     answer = row.get("answer")

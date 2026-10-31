@@ -9,6 +9,9 @@ from answer_eval import aggregate, prepare_requests, score_answer, score_file, s
 
 
 class AnswerEvaluationTests(unittest.TestCase):
+    def test_unannotated_live_answers_cannot_enter_effect_metrics(self):
+        with self.assertRaisesRegex(ValueError, "Human"):
+            score_answer({"simulated": False, "annotation_status": "pending", "answer": "Answer [1]", "sources": [], "claims": []}, set())
     def test_mock_answers_cannot_enter_real_effect_metrics(self):
         with self.assertRaisesRegex(ValueError, "Simulated"):
             score_answer({"simulated": True, "answer": "mock [1]", "sources": [], "claims": []}, set())

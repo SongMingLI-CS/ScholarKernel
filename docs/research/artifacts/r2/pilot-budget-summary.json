@@ -1,0 +1,7 @@
+{
+  "actual_paid_cost_cny": null,
+  "billing_status": "estimate_only_pending_provider_invoice",
+  "held_micro_cny": 0,
+  "simulated": false,
+  "usage_estimated_micro_cny": 25854
+}

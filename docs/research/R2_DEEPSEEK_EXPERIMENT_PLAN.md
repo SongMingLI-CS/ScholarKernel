@@ -1,6 +1,9 @@
 # R2 DeepSeek 三条件答案评测计划
 
-日期：2026-10-31。本轮只完成离线实现；DeepSeek 实际调用次数为 **0**，真实费用为 **0 元**。Live Mode 默认禁用，且需要三重门控。
+> 后续授权更新（2026-10-31）：本文原先记录离线预案。用户随后明确授权仅 1 个任务×3 条件、最多 10 次调用、0.50 元上限；该 Pilot 已完成并停止，剩余 27 组未执行。Usage 为 4,443 输入 + 2,121 输出 tokens；按高峰价保守估算 0.025854 元，账单未核对。人工效果指标仍 Not Evaluated。当前结果以 [R2 最终报告](R2_FINAL_REPORT.md) 和 [Pilot 证据](artifacts/r2/pilot-summary.json) 为准；原 5 元/Main 计划不代表消费授权。
+
+
+日期：2026-10-31。离线初版 `66069e6` 完成时实际调用为 0；此后的单任务授权 Pilot 见顶部更新。Live Mode 默认禁用，且需要三重门控。
 
 ## 1. 官方核查
 
@@ -177,3 +180,15 @@ Live transport 不自动重试。超时、网络中断、无法解析响应、�
 - [ ] 任何模型版本、价格、usage 或工具行为异常立即停止，不扩充预算、不自动重试。
 
 在这些条件满足前，当前状态是“离线已准备好，真实实验未执行”。
+
+## 已执行授权的附加约束
+
+通用离线配置保持禁用 Live。此次授权另设独立的 0.50 元、3 组上限配置，运行时强制 `task_limit=1`、`phase=pilot` 和固定 `work/r2-authorized-one-task-pilot` 检查点目录；不能通过换输出目录绕过同一账本。非该范围的 Main 或第二个任务在发送请求前拒绝。
+
+`--key-stdin` 通过不回显输入临时读取凭据；重定向被拒绝，HTTP 错误正文不进入日志，未设置自动重试。十次调用已经完成，当前授权不再允许新的一轮付费执行。所有三组结果都等待人工标注；引用支持率没有自动填分。
+
+## Pilot 人工标注与评分入口
+
+先仅向标注者提供 `artifacts/r2/pilot-annotations.jsonl`，不提供条件映射或 Agent trace。逐条填写 `annotator_id`、原子事实 `claims`、每个 claim 的 `support_label`、引用标注对象 `citations[{token,source_id,evidence_relation,evidence_span}]`，核查分歧后将状态改为 complete 或 adjudicated。不要修改 answer 或原始 sources。
+
+完成之后运行 `python scripts/research/score_blind_pilot.py --results <pilot-results.jsonl> --annotations <completed-human-annotations.jsonl> --key <pilot-annotation-key.json> --output <new-human-scores.json>`。当前真实标注仍 pending，评分器会拒绝它；没有自动生成真人标签，也没有真实效果分数。

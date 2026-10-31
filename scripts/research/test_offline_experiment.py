@@ -29,6 +29,12 @@ class OfflineExperimentTests(unittest.TestCase):
     def test_live_requires_config_flag_and_key(self):
         live = copy.deepcopy(self.config)
         live['live_enabled'] = True
+        live['execution_scope'] = 'one-task-three-conditions-ten-calls-only'
+        live['max_groups'] = 3
+        live['budget'].update({'hard_target_micro_cny': 500000, 'planned_limit_micro_cny': 500000})
+        scope_patch = patch('run_answer_experiment.LIVE_PILOT_ROOT', self.root)
+        scope_patch.start()
+        self.addCleanup(scope_patch.stop)
         for authorized, key in [(False, None), (False, 'test-secret'), (True, None)]:
             with self.assertRaises(PermissionError):
                 require_live(authorized, key, live)
@@ -36,27 +42,33 @@ class OfflineExperimentTests(unittest.TestCase):
             require_live(True, 'test-secret', self.config)
         self.assertTrue(require_live(True, 'test-secret', live))
         with self.assertRaises(PermissionError):
-            run_experiment(live, self.root, Counter(), LiveProvider('test-secret', live['base_url']), task_limit=1, mode='live', live_authorization=False, live_key='test-secret')
+            run_experiment(live, self.root, Counter(), LiveProvider('test-secret', live['base_url']), task_limit=1, mode='live', phase='pilot', live_authorization=False, live_key='test-secret')
 
     def test_live_transport_is_frozen_and_never_retries(self):
         live = copy.deepcopy(self.config)
         live['live_enabled'] = True
+        live['execution_scope'] = 'one-task-three-conditions-ten-calls-only'
+        live['max_groups'] = 3
+        live['budget'].update({'hard_target_micro_cny': 500000, 'planned_limit_micro_cny': 500000})
+        scope_patch = patch('run_answer_experiment.LIVE_PILOT_ROOT', self.root)
+        scope_patch.start()
+        self.addCleanup(scope_patch.stop)
         captured = []
 
         class FakeResponse:
             def __enter__(self): return self
             def __exit__(self, *args): return False
-            def read(self):
+            def read(self, size=-1):
                 return json.dumps({'model': 'deepseek-flash', 'system_fingerprint': 'fp-test',
                                    'choices': [{'finish_reason': 'stop', 'message': {'content': 'grounded answer [1]'}}],
                                    'usage': {'prompt_tokens': 120, 'completion_tokens': 20, 'total_tokens': 140}}).encode()
 
-        def fake_urlopen(request, timeout):
+        def fake_urlopen(_opener, request, timeout):
             captured.append((request, timeout))
             return FakeResponse()
 
-        with patch('run_answer_experiment.urllib.request.urlopen', fake_urlopen):
-            rows = run_experiment(live, self.root, Counter(), LiveProvider('test-secret', live['base_url']), task_limit=1, mode='live', live_authorization=True, live_key='test-secret')
+        with patch('run_answer_experiment.urllib.request.OpenerDirector.open', fake_urlopen):
+            rows = run_experiment(live, self.root, Counter(), LiveProvider('test-secret', live['base_url']), task_limit=1, mode='live', phase='pilot', live_authorization=True, live_key='test-secret')
         self.assertEqual(len(rows), 3)
         self.assertEqual(len(captured), 10)
         self.assertEqual([len(row['nodes']) for row in rows], [2, 4, 4])
@@ -83,17 +95,35 @@ class OfflineExperimentTests(unittest.TestCase):
     def test_live_timeout_holds_the_reservation_without_retry(self):
         live = copy.deepcopy(self.config)
         live['live_enabled'] = True
+        live['execution_scope'] = 'one-task-three-conditions-ten-calls-only'
+        live['max_groups'] = 3
+        live['budget'].update({'hard_target_micro_cny': 500000, 'planned_limit_micro_cny': 500000})
+        scope_patch = patch('run_answer_experiment.LIVE_PILOT_ROOT', self.root)
+        scope_patch.start()
+        self.addCleanup(scope_patch.stop)
         provider = LiveProvider('test-secret', live['base_url'])
-        with patch('run_answer_experiment.urllib.request.urlopen', side_effect=TimeoutError('test timeout')):
+        with patch('run_answer_experiment.urllib.request.OpenerDirector.open', side_effect=TimeoutError('test timeout')):
             with self.assertRaises(RuntimeError):
-                run_experiment(live, self.root, Counter(), provider, task_limit=1, mode='live', live_authorization=True, live_key='test-secret')
+                run_experiment(live, self.root, Counter(), provider, task_limit=1, mode='live', phase='pilot', live_authorization=True, live_key='test-secret')
         self.assertEqual(provider.calls, 1)
         guard = BudgetGuard(self.root / 'budget.sqlite', live, None)
         self.guards.append(guard)
         self.assertGreater(guard.snapshot()['held_micro_cny'], 0)
         with self.assertRaises(RuntimeError):
-            run_experiment(live, self.root, Counter(), provider, task_limit=1, mode='live', live_authorization=True, live_key='test-secret')
+            run_experiment(live, self.root, Counter(), provider, task_limit=1, mode='live', phase='pilot', live_authorization=True, live_key='test-secret')
         self.assertEqual(provider.calls, 1)
+
+
+    def test_pilot_authorization_does_not_cover_main_second_task_or_another_ledger(self):
+        live = copy.deepcopy(self.config)
+        live.update({'live_enabled': True, 'max_groups': 3, 'execution_scope': 'one-task-three-conditions-ten-calls-only'})
+        live['budget'].update({'hard_target_micro_cny': 500000, 'planned_limit_micro_cny': 500000})
+        provider = LiveProvider('test-secret', live['base_url'])
+        with patch('run_answer_experiment.LIVE_PILOT_ROOT', self.root):
+            for limit, phase, output in [(2, 'pilot', self.root), (1, 'main', self.root), (1, 'pilot', self.root / 'another')]:
+                with self.assertRaises(PermissionError):
+                    run_experiment(live, output, Counter(), provider, task_limit=limit, mode='live', phase=phase, live_authorization=True, live_key='test-secret')
+        self.assertEqual(provider.calls, 0)
 
     def test_three_real_graphs_and_resume_without_replaying_calls(self):
         provider = MockProvider()
