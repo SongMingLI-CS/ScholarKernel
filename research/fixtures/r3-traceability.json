@@ -1,0 +1,9 @@
+{
+  "file": "r3-traceability.pdf",
+  "sha256": "0fc9fa7be77dd101795fd6e2719c5ddaa6b8b94d15b52cc7fb4cd296e4dec174",
+  "source": "Original authored test text; PDF structure adapted from existing pdf-parser.test.ts makePdf helper",
+  "license": "CC0-1.0 for the authored fixture text",
+  "data_kind": "synthetic engineering fixture; not academic evidence",
+  "pages": 2,
+  "use": "Page provenance, stable chunk IDs and offline pipeline verification only"
+}

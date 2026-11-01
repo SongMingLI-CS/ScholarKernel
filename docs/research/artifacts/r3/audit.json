@@ -1,0 +1,243 @@
+{
+  "tasks": 1,
+  "groups": 3,
+  "calls": 10,
+  "input_tokens": 4443,
+  "output_tokens": 2121,
+  "estimated_micro_cny": 25854,
+  "provider_invoice_cny": null,
+  "usage_missing_calls": 0,
+  "failed_calls": 0,
+  "duplicate_call_ids": 0,
+  "conditions": [
+    {
+      "task_id": "scifact-dev-3",
+      "condition": "single-agent",
+      "calls": 2,
+      "input_tokens": 583,
+      "output_tokens": 291,
+      "estimated_micro_cny": 3494,
+      "latency_ms": 3433.2383000000846,
+      "call_latency_ms_sum": 3425.9640999989642,
+      "trace": [
+        {
+          "node": "analyst",
+          "receives": [],
+          "prompt_hash": "37a609c61631e9fa3c92ba1e2d7dee939c53f3ed554fd5d23c64f326c189954f",
+          "request_hash": "9ebfd6e6c9649c66eead0d7e2aaa9cb45584197e8df2dbcf144775cf09e07da1"
+        },
+        {
+          "node": "answer",
+          "receives": [
+            "analyst"
+          ],
+          "prompt_hash": "9ad3014565bafe1ac3d3e80d56f8fdf3e058624b001c5f49903f204e755d474c",
+          "request_hash": "dee27494ba356e9eb431ced0bdf1f36fad158b2567e37009d83d2b4138962211"
+        }
+      ],
+      "models": [
+        "deepseek-flash"
+      ],
+      "fingerprints": [
+        "bc19ba97cbe016479903222bb1578db6"
+      ],
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": 583,
+      "difference_from_single": {
+        "calls": {
+          "absolute": 0,
+          "relative": 0.0
+        },
+        "input_tokens": {
+          "absolute": 0,
+          "relative": 0.0
+        },
+        "output_tokens": {
+          "absolute": 0,
+          "relative": 0.0
+        },
+        "estimated_micro_cny": {
+          "absolute": 0,
+          "relative": 0.0
+        },
+        "latency_ms": {
+          "absolute": 0.0,
+          "relative": 0.0
+        }
+      }
+    },
+    {
+      "task_id": "scifact-dev-3",
+      "condition": "multi-agent-no-collaboration",
+      "calls": 4,
+      "input_tokens": 1586,
+      "output_tokens": 856,
+      "estimated_micro_cny": 10020,
+      "latency_ms": 7592.213899999479,
+      "call_latency_ms_sum": 7581.064000001788,
+      "trace": [
+        {
+          "node": "analyst",
+          "receives": [],
+          "prompt_hash": "37a609c61631e9fa3c92ba1e2d7dee939c53f3ed554fd5d23c64f326c189954f",
+          "request_hash": "9ebfd6e6c9649c66eead0d7e2aaa9cb45584197e8df2dbcf144775cf09e07da1"
+        },
+        {
+          "node": "checker",
+          "receives": [],
+          "prompt_hash": "097f3165afa61333223877fede3f984cffb99dd1263ff0528efadb70dd47b198",
+          "request_hash": "5faa42948598169c6a93363eb89ca60f9e0879ab6c344ed103bdaad19332ed1d"
+        },
+        {
+          "node": "reviewer",
+          "receives": [],
+          "prompt_hash": "c1fa2e1411385593cd8e4f9dba1bbd4454931e7d5d8185d305cd8e2ed24cd757",
+          "request_hash": "2657457a7ed6705c249940d5d7f2c89a120f9100e90022b7d87c9b0025503f75"
+        },
+        {
+          "node": "answer",
+          "receives": [
+            "analyst",
+            "checker",
+            "reviewer"
+          ],
+          "prompt_hash": "5801709ea06d8a35e31ac31b5e966506ec6792d62371cbb196b143fd31abfd2a",
+          "request_hash": "99899db3a8b02e8ac60fa8d49a143723bcd0c552b064c325855dede14223349d"
+        }
+      ],
+      "models": [
+        "deepseek-flash"
+      ],
+      "fingerprints": [
+        "bc19ba97cbe016479903222bb1578db6"
+      ],
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": 1586,
+      "difference_from_single": {
+        "calls": {
+          "absolute": 2,
+          "relative": 1.0
+        },
+        "input_tokens": {
+          "absolute": 1003,
+          "relative": 1.7204116638078901
+        },
+        "output_tokens": {
+          "absolute": 565,
+          "relative": 1.9415807560137457
+        },
+        "estimated_micro_cny": {
+          "absolute": 6526,
+          "relative": 1.8677733257012021
+        },
+        "latency_ms": {
+          "absolute": 4158.975599999394,
+          "relative": 1.2113856471889213
+        }
+      }
+    },
+    {
+      "task_id": "scifact-dev-3",
+      "condition": "collaborative-multi-agent",
+      "calls": 4,
+      "input_tokens": 2274,
+      "output_tokens": 974,
+      "estimated_micro_cny": 12340,
+      "latency_ms": 7912.386899999547,
+      "call_latency_ms_sum": 7899.635500005388,
+      "trace": [
+        {
+          "node": "analyst",
+          "receives": [],
+          "prompt_hash": "37a609c61631e9fa3c92ba1e2d7dee939c53f3ed554fd5d23c64f326c189954f",
+          "request_hash": "9ebfd6e6c9649c66eead0d7e2aaa9cb45584197e8df2dbcf144775cf09e07da1"
+        },
+        {
+          "node": "checker",
+          "receives": [
+            "analyst"
+          ],
+          "prompt_hash": "10a26bb15105957010a22d87b003e42ceed090482989b7bc34e8d7bd833dfd97",
+          "request_hash": "be824b8090f0750741fd454f1e7f0f52927d66638abc071321d450b40a94c277"
+        },
+        {
+          "node": "reviewer",
+          "receives": [
+            "analyst",
+            "checker"
+          ],
+          "prompt_hash": "cf946c6ea2802adce6b0abaa95417bd71808939093e0b1a5710c53802daf5348",
+          "request_hash": "36becc0db59b6c2e5ea70102998bd780b93f9073944da76979e6729180b5fd02"
+        },
+        {
+          "node": "answer",
+          "receives": [
+            "analyst",
+            "checker",
+            "reviewer"
+          ],
+          "prompt_hash": "621ae4ef1ea77934ee5f344efabce26482767fe991503c337bb12c49540a728a",
+          "request_hash": "3dac9547d6f7acd77847582187b9f7fd437b1dc5a5a81eee56773aa27e26c0e8"
+        }
+      ],
+      "models": [
+        "deepseek-flash"
+      ],
+      "fingerprints": [
+        "bc19ba97cbe016479903222bb1578db6"
+      ],
+      "cache_hit_tokens": 0,
+      "cache_miss_tokens": 2274,
+      "difference_from_single": {
+        "calls": {
+          "absolute": 2,
+          "relative": 1.0
+        },
+        "input_tokens": {
+          "absolute": 1691,
+          "relative": 2.9005145797598626
+        },
+        "output_tokens": {
+          "absolute": 683,
+          "relative": 2.3470790378006874
+        },
+        "estimated_micro_cny": {
+          "absolute": 8846,
+          "relative": 2.5317687464224385
+        },
+        "latency_ms": {
+          "absolute": 4479.148599999462,
+          "relative": 1.304642500347078
+        }
+      }
+    }
+  ],
+  "quality": "Not Evaluated",
+  "identical_request_payloads": [
+    {
+      "request_hash": "9ebfd6e6c9649c66eead0d7e2aaa9cb45584197e8df2dbcf144775cf09e07da1",
+      "count": 3,
+      "occurrences": [
+        {
+          "condition": "single-agent",
+          "node": "analyst"
+        },
+        {
+          "condition": "multi-agent-no-collaboration",
+          "node": "analyst"
+        },
+        {
+          "condition": "collaborative-multi-agent",
+          "node": "analyst"
+        }
+      ]
+    }
+  ],
+  "ledger": {
+    "completed_calls": 10,
+    "completed_groups": 3,
+    "held_micro_cny": 0,
+    "estimated_micro_cny": 25854,
+    "opened_read_only": true
+  }
+}

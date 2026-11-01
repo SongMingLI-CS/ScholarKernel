@@ -1,0 +1,45 @@
+{
+  "python_research": {
+    "passed": 37,
+    "failed": 0
+  },
+  "python_acceptance": {
+    "passed": 24,
+    "failed": 0
+  },
+  "db_retrieval_e2e": {
+    "passed": 16,
+    "failed": 0
+  },
+  "quality": {
+    "passed": 142,
+    "failed": 0
+  },
+  "typescript": {
+    "exit_code": 0
+  },
+  "eslint": {
+    "exit_code": 0
+  },
+  "blind_browser": {
+    "passed": 1,
+    "failed": 0,
+    "browser": "existing Chromium headless 1248; executable override"
+  },
+  "full_npm": {
+    "passed": 317,
+    "failed": 4,
+    "skipped": 21
+  },
+  "baseline_full_npm": {
+    "passed": 317,
+    "failed": 4,
+    "skipped": 20
+  },
+  "unchanged_baseline_failures": [
+    "FAIL  src/app/api/agent/run/__tests__/route.test.ts > POST /api/agent/run > returns agent result on success",
+    "FAIL  src/app/api/settings/__tests__/route.test.ts > /api/settings > GET returns settings payload",
+    "FAIL  src/app/api/settings/__tests__/route.test.ts > /api/settings > PATCH updates theme",
+    "FAIL  src/lib/__tests__/proxy-gateway.test.ts > proxy-gateway > requires configured authentication in production"
+  ]
+}

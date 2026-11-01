@@ -1,0 +1,16 @@
+{
+  "status": "blocked-not-executed",
+  "paid_calls_allowed": false,
+  "model_calls_authorized": 0,
+  "currency_budget_cny": 0,
+  "pdf_dataset_manifest": null,
+  "license_manifest": null,
+  "embedding_model_revision": null,
+  "reranker_checkpoint_sha256": null,
+  "llm_model_revision": null,
+  "prompt_hash": null,
+  "agent_topology": null,
+  "candidate_depths": null,
+  "token_budget": null,
+  "note": "Only the offline freeze is complete. Freeze actual data, models, prompts, effective depth and hard per-run budget before requesting any paid experiment."
+}

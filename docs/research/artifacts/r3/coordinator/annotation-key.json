@@ -1,0 +1,23 @@
+{
+  "454abacbb3fd48d5771915cd4fe91a69": {
+    "task_id": "scifact-dev-3",
+    "variant": "single-agent",
+    "answer_hash": "fa3f50095b4414964da0de2c7b5426dbb157c6e6d84486ece126435f2386123d",
+    "sources_hash": "17e216b59710f99b1815f8f00f2e3cc33032467a1c69ae62af72bd301f0e45e5",
+    "question_hash": "a182053396d84744e70b44eb368be0ffb3cc263b43963541ca7970f3dfef33da"
+  },
+  "a8828633a155a8a2c3bccd86d668ad1a": {
+    "task_id": "scifact-dev-3",
+    "variant": "multi-agent-no-collaboration",
+    "answer_hash": "d26c3cba5c25e52da65f8ace7c35dbebf5e628732796bf87eb75d1bd4f24bb01",
+    "sources_hash": "17e216b59710f99b1815f8f00f2e3cc33032467a1c69ae62af72bd301f0e45e5",
+    "question_hash": "a182053396d84744e70b44eb368be0ffb3cc263b43963541ca7970f3dfef33da"
+  },
+  "36ebb19189cf130200d30f602af7dc91": {
+    "task_id": "scifact-dev-3",
+    "variant": "collaborative-multi-agent",
+    "answer_hash": "0bd3a24d62558296271c5c2c2e5a3d4876ff6df6aec59bb8032ec75686f75aec",
+    "sources_hash": "17e216b59710f99b1815f8f00f2e3cc33032467a1c69ae62af72bd301f0e45e5",
+    "question_hash": "a182053396d84744e70b44eb368be0ffb3cc263b43963541ca7970f3dfef33da"
+  }
+}

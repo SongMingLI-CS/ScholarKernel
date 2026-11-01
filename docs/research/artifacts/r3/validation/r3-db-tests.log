@@ -1,0 +1,32 @@
+
+ RUN  v3.2.6 F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-r3
+
+stdout | src/lib/__tests__/r3-rag-e2e.integration.test.ts > R3 PDF to citation trace (real DB, simulated models) > preserves source/page identity through parsing, retrieval, fallback and Agent messages
+[agent] run started
+🛠️ 走任务规划路由
+
+stderr | src/lib/__tests__/r3-rag-e2e.integration.test.ts > R3 PDF to citation trace (real DB, simulated models) > preserves source/page identity through parsing, retrieval, fallback and Agent messages
+stdout | src/lib/__tests__/r3-rag-e2e.integration.test.ts > R3 PDF to citation trace (real DB, simulated models) > preserves source/page identity through parsing, retrieval, fallback and Agent messages
+[research] node started { nodeId: 'collect', queryCount: 1 }
+❌ 致命错误: Tavily/Serper API Key 彻底丢失
+
+
+ ✓ src/lib/__tests__/r3-rag-e2e.integration.test.ts (1 test) 1916ms
+   ✓ R3 PDF to citation trace (real DB, simulated models) > preserves source/page identity through parsing, retrieval, fallback and Agent messages  1914ms
+stderr | src/lib/__tests__/retrieval-depth.test.ts > retrieval depth > falls back to eight fused hits if reranker is unavailable or throws
+[document reranker] local reranking unavailable { name: 'Error', code: undefined, status: undefined }
+
+ ✓ src/lib/__tests__/retrieval-depth.test.ts (9 tests) 31ms
+stdout | src/lib/__tests__/document-index.integration.test.ts > saved academic document chunks in isolated Postgres > records synthetic indexing and paged retrieval measurements at increasing corpus sizes
+[rag-synthetic-benchmark] {"node":"v24.11.1","platform":"win32","arch":"x64","rssSampleIntervalMs":5,"repetitions":5,"retrieval":"BM25 only; no embedding or reranker endpoint configured","reports":[{"chunkCount":100,"indexedRows":100,"chunkBuildAndInsertMs":17.59,"queryP50Ms":8.52,"queryP95Ms":9.09,"peakRssDeltaBytesP95":262144,"stageP50Ms":{"legacy-backfill":0.83,"corpus-page-read":6.77,"bm25-corpus-statistics":0.28,"bm25-ranking-scan":0.33,"rrf":0.06,"reranker":0.01,"total":8.48}},{"chunkCount":1000,"indexedRows":1000,"chunkBuildAndInsertMs":137.69,"queryP50Ms":40.09,"queryP95Ms":42.49,"peakRssDeltaBytesP95":3907584,"stageP50Ms":{"legacy-backfill":0.68,"corpus-page-read":34.68,"bm25-corpus-statistics":2.27,"bm25-ranking-scan":2.23,"rrf":0.05,"reranker":0.01,"total":40.07}},{"chunkCount":5000,"indexedRows":5000,"chunkBuildAndInsertMs":649.36,"queryP50Ms":103.56,"queryP95Ms":113.4,"peakRssDeltaBytesP95":9388032,"stageP50Ms":{"legacy-backfill":0.65,"corpus-page-read":80.94,"bm25-corpus-statistics":9.86,"bm25-ranking-scan":10.95,"rrf":0.05,"reranker":0.01,"total":103.54}}]}
+
+ ✓ src/lib/__tests__/document-index.integration.test.ts (5 tests) 2526ms
+   ✓ saved academic document chunks in isolated Postgres > finds late Chinese evidence beyond 1,000 chunks  345ms
+   ✓ saved academic document chunks in isolated Postgres > records synthetic indexing and paged retrieval measurements at increasing corpus sizes  1590ms
+ ✓ src/lib/__tests__/r2-retrieval-db.integration.test.ts (1 test) 1973ms
+   ✓ R2 real database / simulated model candidate experiment > measures 8/20/50/100 before final eight and preserves evidence identities  1971ms
+
+ Test Files  4 passed (4)
+      Tests  16 passed (16)
+   Start at  23:55:49
+   Duration  11.33s (transform 587ms, setup 0ms, collect 615ms, tests 6.45s, environment 1ms, prepare 1.49s)

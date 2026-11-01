@@ -1,0 +1,92 @@
+{
+  "experiment_id": "r3-offline-pdf-agent-trace-20261031",
+  "mode": "offline",
+  "paid_calls_allowed": false,
+  "external_network_allowed": false,
+  "dataset": {
+    "path": "research/fixtures/r3-traceability.pdf",
+    "sha256": "0fc9fa7be77dd101795fd6e2719c5ddaa6b8b94d15b52cc7fb4cd296e4dec174",
+    "metadata": "research/fixtures/r3-traceability.json",
+    "license": "CC0-1.0 authored fixture text",
+    "kind": "synthetic engineering fixture; no scientific benchmark"
+  },
+  "parser": "pdfjs-dist 6.4.299; local layout-aware-parser",
+  "chunking": {
+    "parser_version": "academic-semantic-v2",
+    "max_chars": 2400,
+    "min_section_chars": 80,
+    "overlap": 0,
+    "page_source": "PDF text geometry; unknown stays unknown"
+  },
+  "embedding": {
+    "model": "r3-mock-embedding",
+    "revision": "1",
+    "dimensions": 2,
+    "simulated": true
+  },
+  "reranker": {
+    "model": "r3-mock-cross",
+    "revision": "1",
+    "simulated": true,
+    "fallback": "same RRF order, finalTopK slice"
+  },
+  "bm25": {
+    "tokenizer": "Chinese adjacent-character bigrams + lowercase lexical tokens",
+    "k1": 1.2,
+    "b": 0.75
+  },
+  "rrf": {
+    "rank_constant": 60,
+    "identity": "normalized source URL"
+  },
+  "retrieval": {
+    "retrievalCandidateK": 20,
+    "rerankCandidateK": 2,
+    "finalTopK": 1,
+    "retrieved_snippet_max_chars": 1400,
+    "reasoning_snippet_preview_max_chars": 360
+  },
+  "llm": {
+    "model": "r3-offline-mock",
+    "simulated": true,
+    "temperature": 0,
+    "max_output_tokens_per_node": 1024,
+    "context_limit_chars": 16000,
+    "mock_usage_per_node": {
+      "input": 20,
+      "output": 15
+    },
+    "estimated_cost_cny": 0,
+    "real_quality": "Not Evaluated"
+  },
+  "agent_topology": [
+    [
+      "collect",
+      []
+    ],
+    [
+      "analysis",
+      [
+        "collect"
+      ]
+    ],
+    [
+      "answer",
+      [
+        "collect",
+        "analysis"
+      ]
+    ]
+  ],
+  "planner": "frozen resumeCheckpoint; model planning not evaluated",
+  "tools": "production tools registered; mock emits no tool calls",
+  "token_budget_note": "Mock Usage tests SDK plumbing; not server token counts or a hard production budget guarantee",
+  "production_readiness_blockers": [
+    "No licensed real PDF evaluation corpus manifest selected",
+    "No real embedding/reranker deployment and immutable weight hashes frozen",
+    "No completed human annotations",
+    "Production SDK currently retries once and allows tool loops; no equivalent whole-run hard currency gate demonstrated"
+  ],
+  "new_paid_call_limit": 0,
+  "cost_limit_cny": 0
+}

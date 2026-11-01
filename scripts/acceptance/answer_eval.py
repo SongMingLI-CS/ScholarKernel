@@ -150,7 +150,7 @@ def score_answer(row: dict[str, Any], allowed_sources: set[str]) -> dict[str, An
             relation = citation.get("evidence_relation")
             if relation not in SUPPORT_LABELS:
                 raise ValueError("each claim citation needs a valid evidence_relation")
-            resolvable = isinstance(token, str) and source_by_token.get(token) == source_id and source_id in allowed_sources
+            resolvable = isinstance(token, str) and token in parsed_tokens and source_by_token.get(token) == source_id and source_id in allowed_sources
             if not resolvable:
                 unresolvable_claim_citations += 1
                 continue

@@ -1,0 +1,117 @@
+{
+  "config": {
+    "experiment_id": "r3-offline-pdf-agent-trace-20261031",
+    "mode": "offline",
+    "paid_calls_allowed": false,
+    "external_network_allowed": false,
+    "dataset": {
+      "path": "research/fixtures/r3-traceability.pdf",
+      "sha256": "0fc9fa7be77dd101795fd6e2719c5ddaa6b8b94d15b52cc7fb4cd296e4dec174",
+      "metadata": "research/fixtures/r3-traceability.json",
+      "license": "CC0-1.0 authored fixture text",
+      "kind": "synthetic engineering fixture; no scientific benchmark"
+    },
+    "parser": "pdfjs-dist 6.4.299; local layout-aware-parser",
+    "chunking": {
+      "parser_version": "academic-semantic-v2",
+      "max_chars": 2400,
+      "min_section_chars": 80,
+      "overlap": 0,
+      "page_source": "PDF text geometry; unknown stays unknown"
+    },
+    "embedding": {
+      "model": "r3-mock-embedding",
+      "revision": "1",
+      "dimensions": 2,
+      "simulated": true
+    },
+    "reranker": {
+      "model": "r3-mock-cross",
+      "revision": "1",
+      "simulated": true,
+      "fallback": "same RRF order, finalTopK slice"
+    },
+    "bm25": {
+      "tokenizer": "Chinese adjacent-character bigrams + lowercase lexical tokens",
+      "k1": 1.2,
+      "b": 0.75
+    },
+    "rrf": {
+      "rank_constant": 60,
+      "identity": "normalized source URL"
+    },
+    "retrieval": {
+      "retrievalCandidateK": 20,
+      "rerankCandidateK": 2,
+      "finalTopK": 1,
+      "retrieved_snippet_max_chars": 1400,
+      "reasoning_snippet_preview_max_chars": 360
+    },
+    "llm": {
+      "model": "r3-offline-mock",
+      "simulated": true,
+      "temperature": 0,
+      "max_output_tokens_per_node": 1024,
+      "context_limit_chars": 16000,
+      "mock_usage_per_node": {
+        "input": 20,
+        "output": 15
+      },
+      "estimated_cost_cny": 0,
+      "real_quality": "Not Evaluated"
+    },
+    "agent_topology": [
+      [
+        "collect",
+        []
+      ],
+      [
+        "analysis",
+        [
+          "collect"
+        ]
+      ],
+      [
+        "answer",
+        [
+          "collect",
+          "analysis"
+        ]
+      ]
+    ],
+    "planner": "frozen resumeCheckpoint; model planning not evaluated",
+    "tools": "production tools registered; mock emits no tool calls",
+    "token_budget_note": "Mock Usage tests SDK plumbing; not server token counts or a hard production budget guarantee",
+    "production_readiness_blockers": [
+      "No licensed real PDF evaluation corpus manifest selected",
+      "No real embedding/reranker deployment and immutable weight hashes frozen",
+      "No completed human annotations",
+      "Production SDK currently retries once and allows tool loops; no equivalent whole-run hard currency gate demonstrated"
+    ],
+    "new_paid_call_limit": 0,
+    "cost_limit_cny": 0
+  },
+  "config_hash": "d5f91deaa8d88a5b855e7c80e1bd0b7469a8179d206392ece499ec146eee555b",
+  "files": {
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\research\\configs\\r3-rag-offline.json": "18c9937e7bd477182ef4a29f536ce88de4b7ac902269215922f77ade658a6d6a",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\research\\fixtures\\r3-traceability.pdf": "0fc9fa7be77dd101795fd6e2719c5ddaa6b8b94d15b52cc7fb4cd296e4dec174",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\research\\fixtures\\r3-traceability.json": "bb3169fd8162ffcb15934214a2aff1d9b278b5c6acec3dfb5515b39d2e309259",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\package-lock.json": "9cb65dea0ec4874d42662ee544a14ad6a8df56ed73382818dbc4adde588e87d7",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\app\\api\\documents\\parse\\route.ts": "14d249a9b73435efd34aa441a9b0899b496c7fe7b3c429a6f0f6ddcd45a58244",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\app\\api\\conversations\\[id]\\documents\\route.ts": "3c1e59be83bf6c4bb179381426a3ec485c06dff4f2d80b8e9d3cd3141e6aa86c",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\layout-aware-parser.ts": "c238b5d677748fb6fa6ac1c3730c190760f66ee506132667da8827565abdb27f",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\pdf-text-extract.ts": "ffc593425ce0947e080101faf1702bf5771aad3a54487f798e0668e7915366b6",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\academic-semantic-chunker.ts": "fb3e0be2b5b0d7bbe8f49603fc3e17311e2d15d4592a7d90eb6389db1afd1203",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\document-chunk-index.ts": "468a84b6280f25c67ed4ba024bd2cf97b2cec639b5ef7c6227dc76597a9f889e",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\search-conversation-chunks.ts": "21df0aff44ffe7ed8f1a8ee06fa5fd4746d185a2e713a93c4c9ef61bf32278a3",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\embedding-gateway.ts": "5597026d0c38c7503fa0aef8dfc238e10074fd815f837e37e823dc4c3cd558ed",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\document\\rerank-gateway.ts": "6cd11603e1d7a4a105a1c1e5ca6fe9d65d0603de3cdd615e3bf2e771a898c461",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\tools\\academic-search-strategy.ts": "f73c802078c4e1df5ceccc913d9db0225bba5e5714c40262c79bd84327dc3153",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\agent-executor.ts": "f1c182b052e656976c1ce65774dcb3531f682e9de1bedd8cf24e1a23256e3ee6",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\agent\\reasoning-runner.ts": "7ddf3f5c65a6c4a7e500b17a3a0d0914444a6bde712eb9b89fd69d9e731e36eb",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\agent\\llm-utils.ts": "44bcd095048da33bc7f4f2577c13d7318ed7dd745879804dac04eb08ddf70ea7",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\agent\\planner.ts": "7a7a220ce63c1ff400fdf3f7f2524898170d0a4ad13f69c7356960f9a5b2dfbf",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\tools\\search-tool.ts": "8b24d4f3befa184ef23237ce137847047c3e7f5c28154d98e649ce06d543f4cb",
+    "F:\\Projects\\Codex\\2026-10-31\\files-pasted-by-the-user-scholarkernel\\work\\ScholarKernel-r3\\src\\lib\\__tests__\\r3-rag-e2e.integration.test.ts": "88589973a047346628d4fc27154183adbf83eb26fc13251b2a6a89c6f318b285"
+  }
+}

@@ -1,0 +1,59 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'">
+<title>文献证据人工盲评</title>
+<style>
+body{font:16px/1.65 system-ui,sans-serif;max-width:1000px;margin:32px auto;padding:0 24px;color:#172b3a;background:#f5f7fa}article{background:white;border:1px solid #cbd5df;border-radius:10px;margin:24px 0;padding:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}textarea{width:98%;min-height:65px}input,select,button,textarea{font:inherit;margin:5px 0}button{padding:7px 14px;cursor:pointer}fieldset{margin:18px 0;border:1px solid #aab7c4}label{display:block}small{display:block;color:#42566a}.source{border-left:3px solid #6395ab;padding-left:14px}header{padding-bottom:16px}h1{font-size:26px}h2{font-size:20px}
+</style>
+<header><h1>文献证据人工盲评</h1>
+<p>只依据当前给定证据判断回答中的事实性原子论断。请逐条拆分，不将整段当成一条。可分别核验来源是否提到某项目、是否比较某属性，以及回答是否忠实表达证据范围。</p>
+<p>“原问题的命题缺少支持”与“回答中的论断缺少支持”是不同判断。正确表达不确定性不应自动判错。引用可解析只说明来源能找到，不能替代支持性判断。</p>
+<p>标签：supported＝充分支持；partially_supported＝部分支持；contradicted＝来源反驳；insufficient_evidence＝给定证据不足。对非事实性建议单独注明，不计入事实论断分母。先独立标注，再复查引用；有争议时保留 disputed，另请人工裁决。只有一位标注者时不能声称双人一致性。</p>
+<label>标注者代号 <input id="annotator" autocomplete="off"></label>
+<button id="export">导出人工标注 JSONL</button><p id="status" role="status">未确认的记录将保持 pending；本页不自动评分。请及时导出草稿，刷新不会保留输入。</p></header>
+<main id="reviews"></main>
+<script id="data" type="application/json">__BLIND_DATA__</script>
+<script>
+const packet=JSON.parse(document.getElementById('data').textContent), records=[];
+function el(tag,text,parent){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(parent)parent.append(e);return e}
+function check(parent,text){const l=el('label',undefined,parent),c=el('input',undefined,l);c.type='checkbox';l.append(document.createTextNode(text));return c}
+function area(parent,text){el('small',text,parent);return el('textarea',undefined,parent)}
+function select(parent,text,options){el('small',text,parent);const s=el('select',undefined,parent);for(const v of ['',...options]){const o=el('option',v||'请选择',s);o.value=v}return s}
+const labels=['supported','partially_supported','contradicted','insufficient_evidence'];
+for(const row of packet){
+ const article=el('article',undefined,document.getElementById('reviews'));
+ el('h2','Blind ID: '+row.blind_id,article);el('h3','原问题',article);el('pre',row.question,article);
+ el('h3','原始回答',article);el('pre',row.answer,article);el('h3','原始证据与引用',article);
+ for(const source of row.sources){const d=el('div',undefined,article);d.className='source';el('strong',source.citation_token+' · '+source.source_id,d);el('p',source.title||'',d);el('pre',source.text,d);el('small','页码：'+(source.page_number??'未提供'),d)}
+ const record={row,claims:[]};records.push(record);const claims=el('div',undefined,article),add=el('button','添加一条原子论断',article);
+ add.onclick=()=>{
+  const field=el('fieldset',undefined,claims);el('legend','人工论断 '+(record.claims.length+1),field);
+  const text=area(field,'复制回答中的连续原文片段；同一句包含多条事实时继续拆分。'),factual=check(field,'事实性论断（需证据支持）');
+  const label=select(field,'支持性标签（事实性论断必填）',labels);
+  const citations=area(field,'引用标注 JSON 数组，未引用填 []。例如 [{"token":"[1]","source_id":"来源 ID","evidence_relation":"supported","evidence_span":"支持片段原文"}]。不支持、不可解析的引用也需如实记录。');citations.value='[]';
+  const notes=area(field,'复查备注：无引用 / 引用不可解析 / 来源正确但不支持 / 正确表达不确定性 / 超出证据 / 非事实性建议，以及争议原因。');
+  record.claims.push({text,factual,label,citations,notes});
+ };
+ record.confirm=check(article,'我已人工确认所有原子论断，并复查整份回答的覆盖与引用；没有遗漏事实性论断。');
+ record.disputed=check(article,'存在待人工裁决的争议（阻止正式评分）');
+ record.quality=area(article,'人工质性观察（可选）：是否完成回答任务、是否准确表达不确定性。留空表示未评估。');
+}
+document.getElementById('export').onclick=()=>{
+ try{
+  const annotator=document.getElementById('annotator').value.trim();
+  const output=records.map(r=>{
+   const claims=r.claims.map((c,i)=>{
+    const text=c.text.value.trim();if(!text||!r.row.answer.includes(text))throw Error('论断必须是原始回答中的连续片段');
+    const citations=JSON.parse(c.citations.value);if(!Array.isArray(citations))throw Error('引用必须是数组');
+    if(r.confirm.checked&&c.factual.checked&&!labels.includes(c.label.value))throw Error('事实性论断尚未标注');
+    return {claim_id:'c'+(i+1),text,factual:c.factual.checked,support_label:c.label.value||null,citations,review_notes:c.notes.value};
+   });
+   const complete=r.confirm.checked&&claims.length>0&&!!annotator;
+   return {...r.row,claims,annotator_id:annotator||null,annotation_status:r.disputed.checked?'disputed':complete?'complete':'pending',
+    claims_confirmed_by_human:complete,coverage_reviewed:complete,human_quality_notes:r.quality.value};
+  });
+  const blob=new Blob([output.map(x=>JSON.stringify(x)).join('\n')+'\n'],{type:'application/x-ndjson;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download='human-annotations.jsonl';a.click();URL.revokeObjectURL(url);document.getElementById('status').textContent='已导出。请单独交回协调者；本页未计算分数。';
+ }catch(e){document.getElementById('status').textContent='请检查：'+e.message}
+};
+</script></html>

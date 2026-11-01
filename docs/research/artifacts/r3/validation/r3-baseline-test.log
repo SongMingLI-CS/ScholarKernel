@@ -1,0 +1,287 @@
+
+> scholarkernel-web@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.6 F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-r3
+
+ ↓ src/lib/__tests__/r2-retrieval-db.integration.test.ts (1 test | 1 skipped)
+ ✓ src/lib/__tests__/session-auth.test.ts (6 tests) 327ms
+   ✓ session-auth > reports auth disabled when AUTH_PASSWORD is unset  321ms
+ ✓ src/lib/__tests__/rerank-gateway.test.ts (9 tests) 15ms
+ ✓ src/lib/tools/__tests__/academic-search-strategy.test.ts (13 tests) 18ms
+ ↓ src/lib/__tests__/document-index.integration.test.ts (5 tests | 5 skipped)
+ ✓ src/lib/__tests__/agent-jobs.test.ts (9 tests) 14ms
+ ✓ src/lib/__tests__/document-chunk-index.test.ts (2 tests) 8ms
+stderr | src/lib/__tests__/retrieval-depth.test.ts > retrieval depth > falls back to eight fused hits if reranker is unavailable or throws
+[document reranker] local reranking unavailable { name: 'Error', code: undefined, status: undefined }
+
+ ✓ src/lib/__tests__/intervention-service.test.ts (2 tests) 9ms
+ ✓ src/lib/__tests__/retrieval-depth.test.ts (9 tests) 50ms
+ ✓ src/app/api/conversations/__tests__/route.test.ts (4 tests) 15ms
+ ✓ src/lib/__tests__/api-utils.test.ts (3 tests) 12ms
+ ✓ src/app/api/integrations/learning-studio/__tests__/route.test.ts (8 tests) 20ms
+ ✓ src/lib/__tests__/crypto-server.test.ts (6 tests) 955ms
+   ✓ crypto-server > encrypts and decrypts roundtrip with ENCRYPTION_SECRET  369ms
+ ✓ src/app/api/conversations/[id]/__tests__/route.test.ts (5 tests) 20ms
+ ✓ src/app/api/conversations/[id]/documents/__tests__/route.test.ts (3 tests) 15ms
+ ✓ src/app/api/conversations/[id]/documents/[docId]/__tests__/route.test.ts (3 tests) 24ms
+ ✓ src/lib/__tests__/api-fetch.test.ts (4 tests) 17ms
+ ✓ src/lib/__tests__/embedding-gateway.test.ts (4 tests) 15ms
+ ❯ src/app/api/agent/run/__tests__/route.test.ts (3 tests | 1 failed) 16ms
+   ✓ POST /api/agent/run > returns 401 when unauthenticated 5ms
+   ✓ POST /api/agent/run > returns 400 for invalid body 2ms
+   × POST /api/agent/run > returns agent result on success 7ms
+     → prisma.userBilling.createMany is not a function
+stderr | src/app/api/settings/__tests__/route.test.ts > /api/settings > GET returns settings payload
+[GET /api/settings] { name: 'TypeError', code: undefined, status: undefined }
+
+ ✓ src/app/api/conversations/[id]/messages/__tests__/route.test.ts (5 tests) 16ms
+stderr | src/app/api/settings/__tests__/route.test.ts > /api/settings > PATCH updates theme
+[PATCH /api/settings] { name: 'TypeError', code: undefined, status: undefined }
+
+ ❯ src/app/api/settings/__tests__/route.test.ts (4 tests | 2 failed) 27ms
+   ✓ /api/settings > GET returns 401 when unauthenticated 7ms
+   × /api/settings > GET returns settings payload 14ms
+     → expected 500 to be 200 // Object.is equality
+   ✓ /api/settings > PATCH returns 400 on invalid body 3ms
+   × /api/settings > PATCH updates theme 2ms
+     → expected 500 to be 200 // Object.is equality
+ ❯ src/lib/__tests__/proxy-gateway.test.ts (5 tests | 1 failed) 1719ms
+   ✓ proxy-gateway > allows dev requests when PROXY_ACCESS_TOKEN is unset 3ms
+   ✓ proxy-gateway > requires bearer token when PROXY_ACCESS_TOKEN is set 1ms
+   × proxy-gateway > requires configured authentication in production 1713ms
+     → promise rejected "Error: Cannot find module 'F:\Projects\Co… { …(2) }" instead of resolving
+   ✓ proxy-gateway > maps known providers to upstream URLs 0ms
+   ✓ proxy-gateway > rate limits by client IP 1ms
+stderr | src/lib/__tests__/ai-gateway.test.ts > ai-gateway > validateProvider classifies network failures as cors/unknown
+[ProviderProbe] openai failed TypeError: Failed to fetch
+    at F:\Projects\Codex\2026-10-31\files-pasted-by-the-user-scholarkernel\work\ScholarKernel-r3\src\lib\__tests__\ai-gateway.test.ts:74:37
+    at file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at runSuite (file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+
+ ✓ src/lib/__tests__/ai-gateway.test.ts (8 tests) 11ms
+ ✓ src/lib/__tests__/billing-system.test.ts (10 tests) 26ms
+ ✓ src/lib/__tests__/conversation-utils.test.ts (14 tests) 11ms
+ ✓ src/lib/__tests__/pdf-parser-lifecycle.test.ts (3 tests) 26ms
+ ✓ src/lib/__tests__/layout-aware-parser.test.ts (5 tests) 11ms
+ ✓ src/lib/__tests__/agent-planner.test.ts (5 tests) 11ms
+stderr | src/lib/__tests__/peer-review-checkpoint.test.ts > executePeerReviewGroup checkpoint resume > persists a completed reviewer before propagating the other reviewer's failure
+[AgentExecutor] peer-review: peer-r2 { name: 'Error', code: undefined, status: undefined }
+
+ ✓ src/lib/__tests__/citation-parser.test.ts (7 tests) 15ms
+ ✓ src/lib/__tests__/scholar-canvas.test.ts (8 tests) 9ms
+ ✓ src/lib/__tests__/peer-review-checkpoint.test.ts (6 tests) 22ms
+ ✓ src/lib/__tests__/owned-messages.test.ts (2 tests) 9ms
+ ✓ src/lib/__tests__/scholar-canvas-fix.test.ts (5 tests) 91ms
+ ✓ src/lib/__tests__/peer-review.test.ts (9 tests) 16ms
+ ✓ src/lib/__tests__/reference-sections.test.ts (10 tests) 30ms
+ ✓ src/app/api/health/__tests__/route.test.ts (1 test) 11ms
+ ✓ src/lib/__tests__/document-service.test.ts (2 tests) 9ms
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > carries sources and node status through actual executor and waits for a human decision
+[agent] run started
+🛠️ 走任务规划路由
+Plan starting with provider: deepseek_openai_compat
+
+stdout | src/lib/__tests__/agent-executor.test.ts > AgentExecutor workflow outcomes > returns updated node failure state and an error run outcome
+[agent] run started
+🛠️ 走任务规划路由
+
+ ✓ src/lib/__tests__/job-client.test.ts (2 tests) 8ms
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > carries sources and node status through actual executor and waits for a human decision
+[research] node started { nodeId: 'research-1', queryCount: 3 }
+
+stderr | src/lib/__tests__/agent-executor.test.ts > AgentExecutor workflow outcomes > returns updated node failure state and an error run outcome
+[AgentExecutor] run: node read-1 (read_file) { name: 'Error', code: undefined, status: undefined }
+
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > carries sources and node status through actual executor and waits for a human decision
+AUDIT_FIXTURE_SUCCESS {"input":"请检索 Attention Is All You Need，并对摘要进行同行评审：我们提出 Transformer 变体，待验证。","states":[["research-1","done"],["peer-r1","done"],["peer-r2","done"],["peer-r3","done"]],"sources":[{"source_id":"1","title":"Attention Is All You Need","url":"https://arxiv.org/abs/1706.03762","snippet":"FIXTURE metadata, not a live retrieval.","fusionScore":0.01639344262295082}],"final":"<scholar-canvas title=\"多智能体学术模拟评审报告 (Meta-Review)\">\nFIXTURE meta-review: evidence [1]; limitations require human judgment.\n</scholar-canvas>\n\n## 参考文献 (References)\n\n- [1] [Attention Is All You Need](https://arxiv.org/abs/1706.03762)"}
+
+stdout | src/lib/__tests__/agent-executor.test.ts > AgentExecutor workflow outcomes > marks active and pending nodes cancelled when the run signal is aborted
+[agent] run started
+🛠️ 走任务规划路由
+
+stderr | src/lib/__tests__/chat-bubble-canvas.test.ts > bubbleAfterPlanIntercept scholar canvas > routes scholar-canvas tag to store and returns canvas card placeholder
+[zustand persist middleware] Unable to update item 'scholarkernel-agent-store', the given storage is currently unavailable.
+
+ ✓ src/lib/__tests__/conversation-export.test.ts (3 tests) 584ms
+   ✓ conversation export > builds print html with user and assistant sections  551ms
+ ✓ src/lib/__tests__/export-metadata.test.ts (6 tests) 3264ms
+   ✓ export-metadata > formats datetime in Asia/Shanghai timezone  3172ms
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks unavailable retrieval explicitly and gives reviewers no invented source
+[agent] run started
+🛠️ 走任务规划路由
+Plan starting with provider: deepseek_openai_compat
+
+stdout | src/lib/__tests__/agent-executor.test.ts > AgentExecutor workflow outcomes > resumes from completed nodes without invoking the planner
+[agent] run started
+🛠️ 走任务规划路由
+
+stderr | src/lib/__tests__/chat-bubble-canvas.test.ts > bubbleAfterPlanIntercept scholar canvas > never returns blank bubble for canvas-only stream
+[zustand persist middleware] Unable to update item 'scholarkernel-agent-store', the given storage is currently unavailable.
+
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks unavailable retrieval explicitly and gives reviewers no invented source
+[research] node started { nodeId: 'research-1', queryCount: 3 }
+
+stdout | src/lib/__tests__/agent-executor.test.ts > AgentExecutor workflow outcomes > reports partial when a resumed completed node is followed by a failed node
+[agent] run started
+🛠️ 走任务规划路由
+
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks the chair error when model generation fails
+[agent] run started
+🛠️ 走任务规划路由
+Plan starting with provider: deepseek_openai_compat
+
+stderr | src/lib/__tests__/agent-executor.test.ts > AgentExecutor workflow outcomes > reports partial when a resumed completed node is followed by a failed node
+[AgentExecutor] run: node read-2 (read_file) { name: 'Error', code: undefined, status: undefined }
+
+ ✓ src/lib/__tests__/chat-bubble-canvas.test.ts (2 tests) 6ms
+stdout | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks the chair error when model generation fails
+[research] node started { nodeId: 'research-1', queryCount: 3 }
+
+ ✓ src/lib/__tests__/agent-executor.test.ts (12 tests) 23ms
+stderr | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks the chair error when model generation fails
+[AgentExecutor] consumeStreamTextOutput: fullStream failed { name: 'Error', code: undefined, status: undefined }
+
+stderr | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks the chair error when model generation fails
+[AgentExecutor] peer-review: peer-r3 { name: 'ModelStreamError', code: undefined, status: undefined }
+
+stderr | src/lib/__tests__/workflow-audit.test.ts > fixed-input workflow audit (all LLM and retrieval responses are fixtures) > marks the chair error when model generation fails
+[AgentExecutor] run: node peer-r1 (peer_review) { name: 'ModelStreamError', code: undefined, status: undefined }
+
+stdout | src/lib/__tests__/workflow-audit.test.ts > intervention cancellation > aborts an executor waiting for approval without reporting a completed run
+[agent] run started
+🛠️ 走任务规划路由
+Plan starting with provider: deepseek_openai_compat
+
+ ✓ src/lib/tools/__tests__/file-tool.test.ts (2 tests) 6ms
+stdout | src/lib/__tests__/workflow-audit.test.ts > intervention cancellation > aborts an executor waiting for approval without reporting a completed run
+[research] node started { nodeId: 'research-1', queryCount: 3 }
+
+stderr | src/lib/__tests__/workflow-audit.test.ts > intervention cancellation > propagates SDK error parts instead of accepting a partial answer as complete
+[AgentExecutor] consumeStreamTextOutput: fullStream failed { name: 'ModelStreamError', code: undefined, status: undefined }
+
+ ✓ src/lib/__tests__/workflow-audit.test.ts (6 tests) 190ms
+ ✓ src/lib/__tests__/agent-job-errors.test.ts (2 tests) 5ms
+ ✓ src/lib/__tests__/diagnostics.test.ts (1 test) 7ms
+ ✓ src/lib/__tests__/user-facing-errors.test.ts (10 tests) 8ms
+ ✓ src/lib/__tests__/billing-metrics.test.ts (1 test) 7ms
+ ✓ src/lib/__tests__/db-types.test.ts (2 tests) 6ms
+ ✓ src/lib/__tests__/middleware-auth.test.ts (6 tests) 8ms
+stderr | src/lib/__tests__/token-budget.test.ts > model call budgets and stream handling > surfaces model stream errors and preserves already streamed partial text
+[AgentExecutor] consumeStreamTextOutput: fullStream failed { name: 'ModelStreamError', code: undefined, status: undefined }
+
+ ✓ src/lib/__tests__/token-budget.test.ts (8 tests) 13ms
+ ✓ src/lib/__tests__/human-intervention.test.ts (6 tests) 17ms
+ ✓ src/lib/__tests__/onboarding.test.ts (2 tests) 4ms
+ ✓ src/store/__tests__/runtime-keys.test.ts (3 tests) 3ms
+ ✓ src/lib/__tests__/run-abort.test.ts (3 tests) 4ms
+ ✓ src/lib/__tests__/citation-export.test.ts (3 tests) 6ms
+ ✓ src/lib/__tests__/browser-file.test.ts (2 tests) 4ms
+ ✓ src/lib/__tests__/reference-import.test.ts (5 tests) 10ms
+ ✓ src/lib/__tests__/canvas-prose.test.ts (3 tests) 6ms
+ ✓ src/lib/__tests__/app-path.test.ts (2 tests) 3ms
+ ✓ src/lib/__tests__/conversation-backup.test.ts (2 tests) 2ms
+ ✓ src/lib/__tests__/learning-studio.test.ts (2 tests) 3ms
+ ↓ src/lib/__tests__/boundaries.integration.test.ts (1 test | 1 skipped)
+ ↓ src/lib/__tests__/agent-runtime.integration.test.ts (1 test | 1 skipped)
+ ↓ src/lib/__tests__/token-audit.integration.test.ts (1 test | 1 skipped)
+ ↓ src/lib/__tests__/server-chat.integration.test.ts (1 test | 1 skipped)
+ ↓ src/lib/__tests__/durable-jobs.integration.test.ts (10 tests | 10 skipped)
+stdout | src/lib/__tests__/peer-job-resume.test.ts > re-enters an unfinished peer group whose first two nodes are already done
+[agent] run started
+🛠️ 走任务规划路由
+
+ ✓ src/lib/__tests__/peer-job-resume.test.ts (1 test) 6ms
+ ✓ src/lib/__tests__/agent-server-run.test.ts (1 test) 1ms
+ ✓ src/app/api/documents/parse/__tests__/route.test.ts (1 test) 38ms
+stderr | src/lib/__tests__/pdf-parser.test.ts > PDF parsing > explains when a PDF is malformed or unsupported
+Warning: Indexing all PDF objects
+
+ ✓ src/lib/__tests__/pdf-parser.test.ts (7 tests) 135ms
+ ✓ src/lib/__tests__/academic-rag.test.ts (13 tests) 11ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/lib/__tests__/proxy-gateway.test.ts > proxy-gateway > requires configured authentication in production
+AssertionError: promise rejected "Error: Cannot find module 'F:\Projects\Co… { …(2) }" instead of resolving
+ ❯ src/lib/__tests__/proxy-gateway.test.ts:47:37
+     45|     vi.stubEnv("NODE_ENV", "production")
+     46|     const req = new Request("http://localhost/api/proxy/openai/v1/mode…
+     47|     await expect(checkProxyAuth(req)).resolves.toEqual({ ok: false, st…
+       |                                     ^
+     48|   })
+     49|
+
+Caused by: Error: Cannot find module 'F:\Projects\Codex\2026-10-31\files-pasted-by-the-user-scholarkernel\work\ScholarKernel-phase7-source\node_modules\next\server' imported from F:\Projects\Codex\2026-10-31\files-pasted-by-the-user-scholarkernel\work\ScholarKernel-phase7-source\node_modules\next-auth\lib\env.js
+Did you mean to import "next/server.js"?
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { code: 'ERR_MODULE_NOT_FOUND', url: 'file:///F:/Projects/Codex/2026-10-31/files-pasted-by-the-user-scholarkernel/work/ScholarKernel-phase7-source/node_modules/next/server' }
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/app/api/settings/__tests__/route.test.ts > /api/settings > GET returns settings payload
+AssertionError: expected 500 to be 200 // Object.is equality
+
+- Expected
++ Received
+
+- 200
++ 500
+
+ ❯ src/app/api/settings/__tests__/route.test.ts:50:24
+     48|   it("GET returns settings payload", async () => {
+     49|     const res = await GET(new Request("http://localhost/api/settings"))
+     50|     expect(res.status).toBe(200)
+       |                        ^
+     51|     const json = (await res.json()) as { userId: string; theme: string…
+     52|     expect(json.userId).toBe("user-test")
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/app/api/settings/__tests__/route.test.ts > /api/settings > PATCH updates theme
+AssertionError: expected 500 to be 200 // Object.is equality
+
+- Expected
++ Received
+
+- 200
++ 500
+
+ ❯ src/app/api/settings/__tests__/route.test.ts:79:24
+     77|     })
+     78|     const res = await PATCH(req)
+     79|     expect(res.status).toBe(200)
+       |                        ^
+     80|     const json = (await res.json()) as { theme: string }
+     81|     expect(json.theme).toBe("light")
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  src/app/api/agent/run/__tests__/route.test.ts > POST /api/agent/run > returns agent result on success
+TypeError: prisma.userBilling.createMany is not a function
+ ❯ ensureUserBilling src/lib/billing/token-audit.ts:12:28
+     10|
+     11| export async function ensureUserBilling(userId: string) {
+     12|   await prisma.userBilling.createMany({
+       |                            ^
+     13|     data: [{ userId, tokenQuota: DEFAULT_FREE_TOKEN_QUOTA, tokenUsed: …
+     14|     skipDuplicates: true,
+ ❯ getBillingSnapshot src/lib/billing/quota-gate.ts:14:25
+ ❯ assertQuotaAvailable src/lib/billing/quota-gate.ts:29:26
+ ❯ Module.POST src/app/api/agent/run/route.ts:37:11
+ ❯ src/app/api/agent/run/__tests__/route.test.ts:64:17
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  3 failed | 62 passed | 7 skipped (72)
+      Tests  4 failed | 317 passed | 20 skipped (341)
+   Start at  23:44:33
+   Duration  27.48s (transform 15.07s, setup 0ms, collect 147.51s, tests 8.01s, environment 16ms, prepare 48.76s)

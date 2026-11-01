@@ -1,0 +1,2 @@
+# Keep PDF cross-reference offsets and frozen byte hashes intact on Windows.
+research/fixtures/*.pdf binary

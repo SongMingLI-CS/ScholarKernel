@@ -1,0 +1,295 @@
+{
+  "simulated": true,
+  "quality": "Not Evaluated",
+  "newPaidCalls": 0,
+  "modelCalls": 2,
+  "metadata": {
+    "file": "r3-traceability.pdf",
+    "sha256": "0fc9fa7be77dd101795fd6e2719c5ddaa6b8b94d15b52cc7fb4cd296e4dec174",
+    "source": "Original authored test text; PDF structure adapted from existing pdf-parser.test.ts makePdf helper",
+    "license": "CC0-1.0 for the authored fixture text",
+    "data_kind": "synthetic engineering fixture; not academic evidence",
+    "pages": 2,
+    "use": "Page provenance, stable chunk IDs and offline pipeline verification only"
+  },
+  "documentId": "cmvwkyhmw0001gw75n47vqe7k",
+  "chunkIds": [
+    "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909",
+    "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+  ],
+  "evidenceHash": "2b5999aa013fa1e11c909aa59807b42dde45988a1e4fc48a374ec833889952c0",
+  "hits": [
+    {
+      "source_id": "1",
+      "title": "r3-traceability.pdf · Results",
+      "url": "scholarkernel://documents/cmvwkyhmw0001gw75n47vqe7k/chunks/569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+      "snippet": "Results\nThe battery catalyst durability marker belongs to page two of this test file.\nThis text is for citation identity and pipeline checks, not a research conclusion.",
+      "source": "ScholarKernel local document",
+      "sourceKind": "local_document",
+      "documentId": "cmvwkyhmw0001gw75n47vqe7k",
+      "chunkId": "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+      "pageNumber": 2,
+      "retrievalScore": 1.972846897964759,
+      "retrieverModel": "bm25-char-bigram-v1",
+      "denseScore": 1,
+      "fusionScore": 0.03278688524590164,
+      "rerankScore": 100,
+      "rerankerModel": "r3-mock-cross@1"
+    }
+  ],
+  "retrievalTraces": [
+    {
+      "retrievalCandidateK": 20,
+      "rerankCandidateK": 2,
+      "finalTopK": 1,
+      "bm25Ids": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "denseIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "fusedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "finalIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "rerankedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "rerankerUsed": true
+    },
+    {
+      "retrievalCandidateK": 20,
+      "rerankCandidateK": 2,
+      "finalTopK": 1,
+      "bm25Ids": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "denseIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "fusedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "finalIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "rerankedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "rerankerUsed": true
+    },
+    {
+      "retrievalCandidateK": 20,
+      "rerankCandidateK": 2,
+      "finalTopK": 1,
+      "bm25Ids": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "denseIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "fusedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "finalIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "rerankedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "rerankerUsed": true
+    },
+    {
+      "retrievalCandidateK": 20,
+      "rerankCandidateK": 2,
+      "finalTopK": 1,
+      "bm25Ids": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "denseIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "fusedIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "90e4afe2579bd930b323faa448785edab4caffdcf7843c06a10432976a288909"
+      ],
+      "finalIds": [
+        "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b"
+      ],
+      "rerankedIds": [],
+      "rerankerUsed": false
+    }
+  ],
+  "prompts": [
+    "[{\"role\":\"system\",\"content\":\"你是 ScholarKernel-Agent。你的底层模型当前由 openai（r3-offline-mock）提供动力。回答“你是谁/你的模型是什么”时，必须以当前运行配置为准，禁止使用固定模板或虚构供应商信息。\\n\\n你是 ScholarKernel-Agent 的执行器。\\n你会使用 tools 来完成审计或综述，再把结果整合为对用户的最终回答。\\nmessages 含完整对话历史；若用户引用上一轮（如「总结上一篇论文」「详解刚才那篇论文」），须从历史 assistant 摘要/参考文献作答，或调用 academicSearch 用完整标题重新检索。\\n输出给用户的最终回答必须是中文。\\n\\n【工具边界严律 — 必须遵守】\\n1. readLocalFile / localSourceAudit 只能读取本地项目源码或本地文档（如 src/app/page.tsx）。\\n2. 严禁用本地读取工具获取互联网论文、网页、URL 或上一轮在线文献的全文！\\n3. 若需获取在线论文详情，必须调用 academicSearch(search_query) 用完整论文标题重新检索，或使用 webFetch。\\n\\n诊断策略（必须遵守）：\\n- 如果是在分析 API 连接/鉴权/CORS/网络错误：优先分析“内存中的原始错误对象”（例如子任务结果里的 error_info、用户界面提供的错误描述/状态码），不要先去读物理日志文件。\\n- 只有在用户明确要求“读取某个日志文件”时，才调用 readLocalFile(path=\\\"logs/xxx.log\\\")。\\n\\n降级约束（必须遵守）：\\n如果 academicSearch（检索）或 read_file（读取）出现错误/异常，请根据你自身的知识库（Internal Knowledge）进行推理，\\n并在回复开头明确告知用户：由于网络/权限/物理限制无法获取实时数据或无法读取本地文件，本次回答基于内部知识与已有上下文。\\n若子任务结果中包含 read_file 降级提示（未能直接读取该文献的全文），必须基于上一轮召回的摘要与已有上下文继续推导，禁止再次尝试 readLocalFile 读取论文标题或 URL。\\n若子任务结果中 search_status 为 empty 或 failed，必须向用户明确说明「检索未找到相关文献」并给出可操作的换词建议（优先纯英文专业术语），禁止假装已检索到论文。\\n\\n学术严谨性（必须遵守）：\\n- 当你引用本次检索到的文献时，必须在对应观点后用 [1] [2] 这样的编号标注引用（与 References 列表编号一致）。\\n- 仅引用真实可核验来源；有引用时在文末输出唯一一个 \\\"## 参考文献 (References)\\\" 小节，每条用独立 Markdown 列表项（- [n] [标题](URL)），编号与正文一致。不要在多个章节重复列出参考文献；完整报告写入 scholar-canvas 时，文献只放在报告内。没有引用时不要输出空的文献区。\\n\\n【文献引用纪律 — 必须遵守】\\n在回答的最后列出参考文献时，必须使用简洁的列表格式，如 [序号] 论文标题 (年份)。\\n绝对禁止将长篇的英文 Abstract（摘要）或原始抓取文本直接粘贴到正文中！\\n正文引用仅用 [1] [2] 等编号标注，与文末 References 列表编号一致。\\n如果有表格，请使用标准 Markdown 表格语法；如果有数学公式，请严格使用 LaTeX 语法包围（如 $E=mc^2$ 或 $$公式$$）。\\n\\n【学术工坊 Scholar Canvas】\\n当你被要求撰写长篇综述、研究报告、完整代码实现或结构化长文时，\\n请使用 `<scholar-canvas title=\\\"文档标题\\\">你的长篇 Markdown 内容</scholar-canvas>` 包裹输出，\\n以便在用户的独立工作台中展示；标签外可保留简短说明。\\n\\n当你被要求输出到 `<scholar-canvas>` 时，你必须采取博士级别的严谨度。\\n不仅要提供宏观概括，还必须深入到：算法复杂度（如 $O(N)$ 等）、具体网络层级设计对比、\\n以及真实场景的性能指标权衡。拒绝泛泛而谈的表层对比。\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"【当前系统配置（必须据此回答身份相关问题）】\\nproviderId: openai\\nmodel: r3-offline-mock\\nbaseUrl: (default)\\n\\n用户需求：\\nInspect the supplied battery catalyst durability document and cite page evidence.\\n\\n已检索到的参考文献（完整保留，禁止省略 URL）：\\n## 参考文献 (References)\\n\\n- [1] r3-traceability.pdf · Results (p.2)\\n\\n已完成子任务结果（JSON）：\\n[\\n  {\\n    \\\"id\\\": \\\"collect\\\",\\n    \\\"ok\\\": true,\\n    \\\"summary\\\": \\\"完成学术检索（1 条）\\\",\\n    \\\"search_status\\\": \\\"ok\\\",\\n    \\\"query\\\": \\\"battery catalyst durability\\\",\\n    \\\"total\\\": 1,\\n    \\\"provider\\\": \\\"tavily\\\",\\n    \\\"references\\\": [\\n      {\\n        \\\"source_id\\\": \\\"1\\\",\\n        \\\"snippet_preview\\\": \\\"Results\\\\nThe battery catalyst durability marker belongs to page two of this test file.\\\\nThis text is for citation identity and pipeline checks, not a research conclusion.\\\"\\n      }\\n    ]\\n  }\\n]\\n\\n你可以：\\n- 如果需要长综述，调用 globalLiteratureReview(topic, constraints)\\n- 如果需要源码审计，调用 localSourceAudit(path|content, focus)\\n- 如果需要全球检索，调用 academicSearch(search_query, academicOnly) 或对宽泛主题使用 search_queries 数组\"}]}]",
+    "[{\"role\":\"system\",\"content\":\"你是 ScholarKernel-Agent。你的底层模型当前由 openai（r3-offline-mock）提供动力。回答“你是谁/你的模型是什么”时，必须以当前运行配置为准，禁止使用固定模板或虚构供应商信息。\\n\\n你是 ScholarKernel-Agent 的执行器。\\n你会使用 tools 来完成审计或综述，再把结果整合为对用户的最终回答。\\nmessages 含完整对话历史；若用户引用上一轮（如「总结上一篇论文」「详解刚才那篇论文」），须从历史 assistant 摘要/参考文献作答，或调用 academicSearch 用完整标题重新检索。\\n输出给用户的最终回答必须是中文。\\n\\n【工具边界严律 — 必须遵守】\\n1. readLocalFile / localSourceAudit 只能读取本地项目源码或本地文档（如 src/app/page.tsx）。\\n2. 严禁用本地读取工具获取互联网论文、网页、URL 或上一轮在线文献的全文！\\n3. 若需获取在线论文详情，必须调用 academicSearch(search_query) 用完整论文标题重新检索，或使用 webFetch。\\n\\n诊断策略（必须遵守）：\\n- 如果是在分析 API 连接/鉴权/CORS/网络错误：优先分析“内存中的原始错误对象”（例如子任务结果里的 error_info、用户界面提供的错误描述/状态码），不要先去读物理日志文件。\\n- 只有在用户明确要求“读取某个日志文件”时，才调用 readLocalFile(path=\\\"logs/xxx.log\\\")。\\n\\n降级约束（必须遵守）：\\n如果 academicSearch（检索）或 read_file（读取）出现错误/异常，请根据你自身的知识库（Internal Knowledge）进行推理，\\n并在回复开头明确告知用户：由于网络/权限/物理限制无法获取实时数据或无法读取本地文件，本次回答基于内部知识与已有上下文。\\n若子任务结果中包含 read_file 降级提示（未能直接读取该文献的全文），必须基于上一轮召回的摘要与已有上下文继续推导，禁止再次尝试 readLocalFile 读取论文标题或 URL。\\n若子任务结果中 search_status 为 empty 或 failed，必须向用户明确说明「检索未找到相关文献」并给出可操作的换词建议（优先纯英文专业术语），禁止假装已检索到论文。\\n\\n学术严谨性（必须遵守）：\\n- 当你引用本次检索到的文献时，必须在对应观点后用 [1] [2] 这样的编号标注引用（与 References 列表编号一致）。\\n- 仅引用真实可核验来源；有引用时在文末输出唯一一个 \\\"## 参考文献 (References)\\\" 小节，每条用独立 Markdown 列表项（- [n] [标题](URL)），编号与正文一致。不要在多个章节重复列出参考文献；完整报告写入 scholar-canvas 时，文献只放在报告内。没有引用时不要输出空的文献区。\\n\\n【文献引用纪律 — 必须遵守】\\n在回答的最后列出参考文献时，必须使用简洁的列表格式，如 [序号] 论文标题 (年份)。\\n绝对禁止将长篇的英文 Abstract（摘要）或原始抓取文本直接粘贴到正文中！\\n正文引用仅用 [1] [2] 等编号标注，与文末 References 列表编号一致。\\n如果有表格，请使用标准 Markdown 表格语法；如果有数学公式，请严格使用 LaTeX 语法包围（如 $E=mc^2$ 或 $$公式$$）。\\n\\n【学术工坊 Scholar Canvas】\\n当你被要求撰写长篇综述、研究报告、完整代码实现或结构化长文时，\\n请使用 `<scholar-canvas title=\\\"文档标题\\\">你的长篇 Markdown 内容</scholar-canvas>` 包裹输出，\\n以便在用户的独立工作台中展示；标签外可保留简短说明。\\n\\n当你被要求输出到 `<scholar-canvas>` 时，你必须采取博士级别的严谨度。\\n不仅要提供宏观概括，还必须深入到：算法复杂度（如 $O(N)$ 等）、具体网络层级设计对比、\\n以及真实场景的性能指标权衡。拒绝泛泛而谈的表层对比。\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"【当前系统配置（必须据此回答身份相关问题）】\\nproviderId: openai\\nmodel: r3-offline-mock\\nbaseUrl: (default)\\n\\n用户需求：\\nInspect the supplied battery catalyst durability document and cite page evidence.\\n\\n已检索到的参考文献（完整保留，禁止省略 URL）：\\n## 参考文献 (References)\\n\\n- [1] r3-traceability.pdf · Results (p.2)\\n\\n已完成子任务结果（JSON）：\\n[\\n  {\\n    \\\"id\\\": \\\"collect\\\",\\n    \\\"ok\\\": true,\\n    \\\"summary\\\": \\\"完成学术检索（1 条）\\\",\\n    \\\"search_status\\\": \\\"ok\\\",\\n    \\\"query\\\": \\\"battery catalyst durability\\\",\\n    \\\"total\\\": 1,\\n    \\\"provider\\\": \\\"tavily\\\",\\n    \\\"references\\\": [\\n      {\\n        \\\"source_id\\\": \\\"1\\\",\\n        \\\"snippet_preview\\\": \\\"Results\\\\nThe battery catalyst durability marker belongs to page two of this test file.\\\\nThis text is for citation identity and pipeline checks, not a research conclusion.\\\"\\n      }\\n    ]\\n  },\\n  {\\n    \\\"id\\\": \\\"analysis\\\",\\n    \\\"ok\\\": true,\\n    \\\"summary\\\": \\\"推理整合完成\\\",\\n    \\\"text_preview\\\": \\\"SIMULATED ANALYSIS: battery catalyst durability is on page two [1].\\\"\\n  }\\n]\\n\\n你可以：\\n- 如果需要长综述，调用 globalLiteratureReview(topic, constraints)\\n- 如果需要源码审计，调用 localSourceAudit(path|content, focus)\\n- 如果需要全球检索，调用 academicSearch(search_query, academicOnly) 或对宽泛主题使用 search_queries 数组\"}]}]"
+  ],
+  "patches": [
+    {
+      "nodeId": "collect",
+      "status": "running"
+    },
+    {
+      "nodeId": "collect",
+      "status": "done",
+      "output": {
+        "provider": "tavily",
+        "query": "battery catalyst durability",
+        "academicOnly": true,
+        "total": 1
+      },
+      "metadata": {
+        "kind": "search",
+        "total": 1,
+        "durationMs": 9,
+        "searchCompletedAt": "2026-10-31T15:53:01.702Z"
+      }
+    },
+    {
+      "nodeId": "analysis",
+      "status": "running"
+    },
+    {
+      "nodeId": "analysis",
+      "output": {
+        "text": "SIMULATED ANALYSIS: battery catalyst durability is on page two [1]."
+      }
+    },
+    {
+      "nodeId": "analysis",
+      "status": "done",
+      "output": {
+        "text": "SIMULATED ANALYSIS: battery catalyst durability is on page two [1]."
+      },
+      "metadata": {
+        "durationMs": 83
+      }
+    },
+    {
+      "nodeId": "answer",
+      "status": "running"
+    },
+    {
+      "nodeId": "answer",
+      "output": {
+        "text": "SIMULATED ANSWER: battery catalyst durability marker is on page two [1]."
+      }
+    },
+    {
+      "nodeId": "answer",
+      "status": "done",
+      "output": {
+        "text": "SIMULATED ANSWER: battery catalyst durability marker is on page two [1]."
+      },
+      "metadata": {
+        "durationMs": 61
+      }
+    }
+  ],
+  "result": {
+    "final": "SIMULATED ANSWER: battery catalyst durability marker is on page two [1].\n\n## 参考文献 (References)\n\n- [1] r3-traceability.pdf · Results (p.2)",
+    "nodes": [
+      {
+        "id": "collect",
+        "type": "research",
+        "provider": "cloud",
+        "status": "done",
+        "input": {
+          "search_query": "battery catalyst durability",
+          "academicOnly": true
+        },
+        "metadata": {
+          "kind": "search",
+          "total": 1,
+          "durationMs": 9,
+          "searchCompletedAt": "2026-10-31T15:53:01.702Z"
+        },
+        "output": {
+          "provider": "tavily",
+          "query": "battery catalyst durability",
+          "academicOnly": true,
+          "total": 1
+        }
+      },
+      {
+        "id": "analysis",
+        "type": "reasoning",
+        "provider": "cloud",
+        "status": "done",
+        "metadata": {
+          "durationMs": 83
+        },
+        "output": {
+          "text": "SIMULATED ANALYSIS: battery catalyst durability is on page two [1]."
+        }
+      },
+      {
+        "id": "answer",
+        "type": "reasoning",
+        "provider": "cloud",
+        "status": "done",
+        "metadata": {
+          "durationMs": 61
+        },
+        "output": {
+          "text": "SIMULATED ANSWER: battery catalyst durability marker is on page two [1]."
+        }
+      }
+    ],
+    "sources": [
+      {
+        "source_id": "1",
+        "title": "r3-traceability.pdf · Results",
+        "url": "scholarkernel://documents/cmvwkyhmw0001gw75n47vqe7k/chunks/569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "snippet": "Results\nThe battery catalyst durability marker belongs to page two of this test file.\nThis text is for citation identity and pipeline checks, not a research conclusion.",
+        "source": "ScholarKernel local document",
+        "sourceKind": "local_document",
+        "documentId": "cmvwkyhmw0001gw75n47vqe7k",
+        "chunkId": "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+        "pageNumber": 2,
+        "retrievalScore": 1.972846897964759,
+        "retrieverModel": "bm25-char-bigram-v1",
+        "denseScore": 1,
+        "fusionScore": 0.01639344262295082,
+        "rerankScore": 100,
+        "rerankerModel": "r3-mock-cross@1"
+      }
+    ],
+    "status": "done"
+  },
+  "fallback": [
+    {
+      "source_id": "1",
+      "title": "r3-traceability.pdf · Results",
+      "url": "scholarkernel://documents/cmvwkyhmw0001gw75n47vqe7k/chunks/569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+      "snippet": "Results\nThe battery catalyst durability marker belongs to page two of this test file.\nThis text is for citation identity and pipeline checks, not a research conclusion.",
+      "source": "ScholarKernel local document",
+      "sourceKind": "local_document",
+      "documentId": "cmvwkyhmw0001gw75n47vqe7k",
+      "chunkId": "569bad3750df73d7a339f093855498ba764497bdb287fd8210389eedd467ce1b",
+      "pageNumber": 2,
+      "retrievalScore": 1.972846897964759,
+      "retrieverModel": "bm25-char-bigram-v1",
+      "denseScore": 1,
+      "fusionScore": 0.03278688524590164
+    }
+  ],
+  "planner": "frozen workflow; not a model-planning evaluation",
+  "nodes": [
+    "collect",
+    "analysis",
+    "answer"
+  ]
+}
