@@ -1,0 +1,40 @@
+{
+  "checked_at": "2026-11-01",
+  "environment_smoke": {
+    "cuda_available": true,
+    "device": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "numpy": "2.5.4",
+    "python": "3.12.10",
+    "sklearn": "1.9.1",
+    "tokenizers": "0.23.3",
+    "torch": "2.12.0+cu130",
+    "transformers": "5.22.1"
+  },
+  "future_training_config": "research/configs/reranker-reconstruction.json retained unchanged; reconstructed-not-historical; not trained",
+  "historical_checkpoint_recovered": false,
+  "historical_nfcorpus_rankings_preserved_sha256": {
+    "docs/phase6/artifacts/nfcorpus/bm25.jsonl": "6f27f002f2f5b3d675e78f826b8634a0f9d705f4fc8b504d94c3dfb5761e684f",
+    "docs/phase6/artifacts/nfcorpus/dense.jsonl": "5c780fbe16f52f9c43fd21c32fc804ab81f40ca1ec5656821da5381a5ff66b18",
+    "docs/phase6/artifacts/nfcorpus/failure-cases.jsonl": "78a8c6b74cfff61a550f2bc6e9f8bf449fd5d0a837b1393e86195b2e5585a462",
+    "docs/phase6/artifacts/nfcorpus/hybrid-rerank-finetuned-seed-20261030.jsonl": "3e2686e902df4286a7d755d3cf625f0a74476b90e096bd66c290f75ca34c4605",
+    "docs/phase6/artifacts/nfcorpus/hybrid-rerank-finetuned-seed-20261031.jsonl": "ff70ba6eacd5471f5db952c53982f73dfec96ba2219c23a7d3838eeca2bd3fba",
+    "docs/phase6/artifacts/nfcorpus/hybrid-rerank-finetuned-seed-20261032.jsonl": "e146df9e94e0b31e33f1e671d16fdfff1fb57e7b619dbd5c84b9582102f75fd5",
+    "docs/phase6/artifacts/nfcorpus/hybrid-rerank-pretrained.jsonl": "044b6fcf59fe89d900f6d63e5942f9aba3b492eb25deb9bb5dbdc36d8fdcdb2f",
+    "docs/phase6/artifacts/nfcorpus/hybrid.jsonl": "21b566fcf7c3ca32e08efb69c03a9ee4a3567b9d5f8a7ee36c061bd9f5217f5d",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-bm25.jsonl": "6084346b50bd11f4cfc19d9462a55249dea28d8ba058b4c3e3c2fc33428a9cf9",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-dense.jsonl": "4ad3650644aa1245471941b679077ad6e684b83f273c9456946fcb6205cff84d",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-hybrid-rerank-finetuned-seed-20261030.jsonl": "1d7810d4b9b3747ba5fbcc82f37b4d1c149d099fc214eb445050387af22885bc",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-hybrid-rerank-finetuned-seed-20261031.jsonl": "d3e5d10c666a20a4f70e6d827e58be9b05a9709fa0c84b30cec9b53b816d397a",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-hybrid-rerank-finetuned-seed-20261032.jsonl": "24907fc03cbd646ce4a4e44c9ec13b2b0123bf029e20bce70d3b98d3edb80875",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-hybrid-rerank-pretrained.jsonl": "3dba5ae5f15e2fae62ff4b817ab7318a9700ea2829e9e0411be2c410f599c0c5",
+    "docs/phase6/artifacts/nfcorpus/overlap-filtered-hybrid.jsonl": "f58df2c73cae54e2851094f52987d6ca25f5bb3481b2ac15e6708ee97721a095"
+  },
+  "historical_repository_recovered": false,
+  "historical_scifact_raw_rankings_in_this_checkout": false,
+  "new_scifact_dataset": "Official BEIR archive downloaded into ../r4-data; not a recovered historical dataset",
+  "paid_model_calls": 0,
+  "scope": "One bounded read-only recovery scan of current work directories and portfolio repository directory names; no old Mac search",
+  "status": "HistoricalExperimentMissing",
+  "training_launched": false,
+  "weight_downloads": 0
+}

@@ -1,0 +1,41 @@
+{
+  "experiment_id": "r4-scifact-production-bm25-20261101-v1",
+  "dataset": "BEIR SciFact",
+  "official_split": "test",
+  "split_usage": "exploratory development; not independent confirmation",
+  "source_url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
+  "official_archive_md5": "5f7d1de60b170fc8027bb7898e2efca1",
+  "sources_verified_date": "2026-11-01",
+  "source_documentation": [
+    "https://github.com/beir-cellar/beir/wiki/Datasets-available",
+    "https://huggingface.co/datasets/BeIR/scifact/blob/main/README.md",
+    "https://github.com/allenai/scifact/blob/master/LICENSE.md"
+  ],
+  "licenses": {
+    "beir_dataset_card_metadata": "CC-BY-SA-4.0",
+    "original_scifact_claims_and_evidence_annotations": "CC-BY-4.0",
+    "original_scifact_abstracts": "ODC-By-1.0",
+    "note": "Record both distributor metadata and original component licenses; BEIR library Apache license is not the dataset license. Raw corpus remains external to git."
+  },
+  "candidate_depths": [8, 20, 50, 100],
+  "final_k": 8,
+  "bm25": { "k1": 1.2, "b": 0.75 },
+  "ranking_protocol": "Production lexicalRerankScores; score>0; descending score then raw document ID localeCompare(en); production one-channel RRF; first eight fallback",
+  "document_unit": "BEIR document: title + newline + full abstract; no chunking",
+  "dense": "NotEvaluated",
+  "cross_encoder": "NotEvaluated",
+  "paid_model_calls_allowed": false,
+  "training_allowed": false,
+  "warmup_queries": 1,
+  "timing_repeats": 1,
+  "timing_order": "query IDs lexicographic; rotate depth order by query ordinal",
+  "quality_selection": "No parameter/depth/seed selection; retain existing product default",
+  "nfcorpus_usage": "descriptive historical artifacts only; not read for tuning or rerun",
+  "limitations": [
+    "This corpus/query family has historical saved SciFact rankings and an R3 one-question pilot. Treat all results as exploratory, never as unseen confirmatory evidence.",
+    "Real lexical retrieval component benchmark; not PostgreSQL I/O, chunking, full production retrieval service latency, or end-to-end answer quality.",
+    "No restored historical reranker checkpoint; no dense or real cross-encoder evaluation. Fallbacks are intentionally disabled-provider paths, not simulated model quality.",
+    "Single timing observation per query/depth after one warmup; local machine contention and JIT can affect latency. Paid query cost is zero; local compute cost is not monetized.",
+    "Incomplete judgments treat unjudged documents as zero gain; this does not prove their irrelevance."
+  ]
+}

@@ -10,7 +10,7 @@ function percentile(values: number[], p: number) { return [...values].sort((a, b
 describe.skipIf(!enabled)("R2 real database / simulated model candidate experiment", () => {
   it("measures 8/20/50/100 before final eight and preserves evidence identities", async () => {
     const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid")
-    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55446/scholar_upgrade")
+    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55447/scholar_upgrade")
     const { prisma } = await import("@/lib/prisma")
     const { searchConversationDocumentChunks } = await import("@/lib/document/search-conversation-chunks")
     const userId = `r2-${randomUUID()}`
