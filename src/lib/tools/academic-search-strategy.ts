@@ -1,3 +1,4 @@
+import { selectModelEvidenceContext, type EvidenceContextOptions } from "@/lib/document/evidence-context"
 import type { AcademicSearchHit, AcademicSearchResponse } from "@/lib/tools/search-tool"
 import {
   RERANK_FINAL_TOP_K,
@@ -140,6 +141,8 @@ export function formatResearchResultsForContext(
     "",
     "检索到的文献摘要 (tool result / references):",
     ...refLines,
+    "模型证据上下文（仅 items 中的原文范围可用于论断支持；预览与舍弃范围不能替代原文）：",
+    JSON.stringify(selectModelEvidenceContext(out.results ?? [])),
     citationsMarkdown ? ["", citationsMarkdown].join("\n") : "",
   ]
     .filter(Boolean)
@@ -285,7 +288,7 @@ export function mergeAcademicSearchResponses(
 /** 可按调用方需要省去引用详情，避免与单独的引用区重复占用上下文。 */
 export function serializeResearchOutputForReasoning(
   output: Record<string, unknown>,
-  options?: { includeCitationDetails?: boolean }
+  options?: { includeCitationDetails?: boolean } & EvidenceContextOptions
 ) {
   const results = Array.isArray(output["results"]) ? (output["results"] as AcademicSearchHit[]) : []
   const references = results.map((r, i) => {
@@ -307,6 +310,7 @@ export function serializeResearchOutputForReasoning(
     total: output["total"],
     provider: output["provider"],
     references,
+    evidence_context: selectModelEvidenceContext(results, options),
   }
 }
 

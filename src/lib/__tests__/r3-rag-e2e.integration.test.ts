@@ -18,7 +18,7 @@ const hash = (s: string | Buffer) => createHash("sha256").update(s).digest("hex"
 describe.skipIf(!enabled)("R3 PDF to citation trace (real DB, simulated models)", () => {
   it("preserves source/page identity through parsing, retrieval, fallback and Agent messages", async () => {
     const dbUrl = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid")
-    expect(`${dbUrl.hostname}:${dbUrl.port}${dbUrl.pathname}`).toBe("127.0.0.1:55446/scholar_upgrade")
+    expect(`${dbUrl.hostname}:${dbUrl.port}${dbUrl.pathname}`).toBe("127.0.0.1:55447/scholar_upgrade")
     const { prisma } = await import("@/lib/prisma")
     const { POST: parse } = await import("@/app/api/documents/parse/route")
     const { POST: save } = await import("@/app/api/conversations/[id]/documents/route")

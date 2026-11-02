@@ -1,3 +1,4 @@
+import type { SourceEvidenceSpan } from "@/lib/document/evidence-context"
 import { tool, zodSchema } from "ai"
 import { z } from "zod"
 
@@ -13,7 +14,7 @@ import {
   truncateSnippet,
 } from "@/lib/tools/academic-search-strategy"
 
-export type AcademicSearchProvider = "tavily" | "serper"
+export type AcademicSearchProvider = "tavily" | "serper" | "local"
 
 export type AcademicSearchHit = {
   /**
@@ -29,7 +30,9 @@ export type AcademicSearchHit = {
   sourceKind?: "web" | "local_document"
   documentId?: string
   chunkId?: string
-  pageNumber?: number
+  pageNumber?: number | null
+  /** Full indexed source span, separate from UI/retrieval previews. */
+  evidence?: SourceEvidenceSpan
   retrievalScore?: number
   denseScore?: number
   fusionScore?: number
@@ -332,6 +335,8 @@ async function serperSearch(apiKey: string, query: string, maxResults: number): 
 export function createAcademicSearchTool(input: {
   tavilyApiKey?: string
   serperApiKey?: string
+  localOnly?: boolean
+  retrieveLocalEvidence?: (query: string) => Promise<AcademicSearchHit[]>
   onLog?: (line: string) => void
 }) {
   return tool({
@@ -348,6 +353,20 @@ export function createAcademicSearchTool(input: {
       const query = queryList.join(" | ")
       const wantAcademicOnly = Boolean(academicOnly)
       const n = maxResults ?? DEFAULT_ACADEMIC_SEARCH_MAX_RESULTS
+
+      if (input.localOnly) {
+        const batches = await Promise.all(queryList.map(q => input.retrieveLocalEvidence?.(q) ?? Promise.resolve([])))
+        const results = mergeAcademicSearchHits([], batches.flat()).slice(0, n).map((hit, index) => ({
+          ...hit,
+          source_id: hit.source_id?.trim() || String(index + 1),
+          sourceKind: hit.sourceKind ?? "local_document",
+        }))
+        return {
+          provider: "local" as const, query, academicOnly: wantAcademicOnly, total: results.length, results,
+          status: results.length ? "ok" as const : "empty" as const,
+          ...(!results.length ? { message: "当前任务仅允许搜索已索引的本地文档；本地检索未返回匹配证据。" } : {}),
+        }
+      }
 
       const { tavilyApiKey: tavilyKey, serperApiKey: serperKey } = resolveSearchApiKeys({
         tavilyApiKey: input.tavilyApiKey,

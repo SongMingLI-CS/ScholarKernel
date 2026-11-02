@@ -62,7 +62,7 @@ const SourcesFoldout = memo(function SourcesFoldout({
   showText,
   hideText,
 }: {
-  sources?: Array<{ title: string; url: string; snippet?: string; publishedAt?: string; sourceKind?: "web" | "local_document"; pageNumber?: number }>
+  sources?: Array<{ title: string; url: string; snippet?: string; publishedAt?: string; sourceKind?: "web" | "local_document"; pageNumber?: number | null }>
   title: string
   showText: string
   hideText: string

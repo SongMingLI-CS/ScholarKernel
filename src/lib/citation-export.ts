@@ -7,7 +7,7 @@ export type CitationSource = {
   sourceKind?: "web" | "local_document"
   documentId?: string
   chunkId?: string
-  pageNumber?: number
+  pageNumber?: number | null
   retrievalScore?: number
   denseScore?: number
   fusionScore?: number

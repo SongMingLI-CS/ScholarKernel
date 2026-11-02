@@ -14,7 +14,7 @@ import type { AcademicSearchHit } from "@/lib/tools/search-tool"
 
 const CHUNK_SCAN_PAGE_SIZE = 256
 const DEFAULT_LOCAL_TOP_K = 8
-const MAX_EVIDENCE_CHARS = 1400
+const MAX_RETRIEVAL_SNIPPET_CHARS = 1400
 const MAX_LAZY_EMBEDDINGS_PER_QUERY = 128
 
 export type LocalDocumentRetrievalStage =
@@ -91,10 +91,11 @@ export async function searchConversationDocumentChunks(
       section: true,
       pageNumber: true,
       content: true,
+      contentHash: true,
       embedding: true,
       embeddingModel: true,
       embeddingRevision: true,
-      document: { select: { id: true, title: true } },
+      document: { select: { id: true, title: true, version: true } },
     },
   })
   type ChunkRow = Awaited<ReturnType<typeof loadPage>>[number]
@@ -208,12 +209,22 @@ export async function searchConversationDocumentChunks(
     source_id: "",
     title: `${row.document.title} · ${row.section}`,
     url: `scholarkernel://documents/${encodeURIComponent(row.documentId)}/chunks/${encodeURIComponent(row.id)}`,
-    snippet: row.content.slice(0, MAX_EVIDENCE_CHARS),
+    snippet: row.content.slice(0, MAX_RETRIEVAL_SNIPPET_CHARS),
     source: "ScholarKernel local document",
     sourceKind: "local_document",
     documentId: row.documentId,
     chunkId: row.id,
-    ...(row.pageNumber ? { pageNumber: row.pageNumber } : {}),
+    pageNumber: row.pageNumber ?? null,
+    evidence: {
+      text: row.content,
+      textHash: row.contentHash ?? null,
+      documentRevision: row.document.version ?? null,
+      section: row.section,
+      offsetUnit: "utf16",
+      offsetBasis: "chunk",
+      start: 0,
+      end: row.content.length,
+    },
     ...scores,
   })
 

@@ -56,7 +56,7 @@ describe("retrieval depth", () => {
       state.rerank.mockImplementation(async () => { if (throws) throw new Error("offline"); return null })
       const hits = await searchConversationDocumentChunks("u", "c", "battery 电池", { retrievalCandidateK: 100, rerankCandidateK: 50, finalTopK: 8 })
       expect(hits).toHaveLength(8)
-      expect(hits[0].pageNumber).toBeUndefined()
+      expect(hits[0].pageNumber).toBeNull()
       expect(hits.map(hit => hit.source_id)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"])
     }
   })

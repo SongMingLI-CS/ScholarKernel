@@ -23,7 +23,7 @@ describe.skipIf(!enabled)("saved academic document chunks in isolated Postgres",
 
   beforeAll(async () => {
     const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid")
-    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55446/scholar_upgrade")
+    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55447/scholar_upgrade")
     const { prisma } = await import("@/lib/prisma")
     userId = `document-index-${randomUUID()}`
     session.userId = userId
@@ -99,7 +99,7 @@ describe.skipIf(!enabled)("saved academic document chunks in isolated Postgres",
     expect(response.status).toBe(200)
     const hits = await response.json() as Array<{ documentId: string; pageNumber?: number }>
     expect(hits.find((hit) => hit.documentId === legacy.id)).toBeDefined()
-    expect(hits.find((hit) => hit.documentId === legacy.id)?.pageNumber).toBeUndefined()
+    expect(hits.find((hit) => hit.documentId === legacy.id)?.pageNumber).toBeNull()
   })
 
   it("finds late Chinese evidence beyond 1,000 chunks", async () => {
@@ -128,7 +128,7 @@ describe.skipIf(!enabled)("saved academic document chunks in isolated Postgres",
       const hits = await searchConversationDocumentChunks(userId, isolatedConversation.id, "跨学科纳米光谱表征电池界面反应")
       expect(hits[0]?.chunkId).toBe(`fixture-rag-${String(targetIndex).padStart(5, "0")}`)
       expect(hits[0]?.snippet).toContain("电池界面反应")
-      expect(hits[0]?.pageNumber).toBeUndefined()
+      expect(hits[0]?.pageNumber).toBeNull()
     } finally {
       await prisma.conversation.delete({ where: { id: isolatedConversation.id } })
     }
