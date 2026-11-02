@@ -26,7 +26,7 @@ describe("model call budgets and stream handling", () => {
   })
 
   it("uses a bounded retry count and a call timeout", () => {
-    expect(llmCallSettings()).toEqual({ timeout: 60_000, maxRetries: 1 })
+    expect(llmCallSettings()).toEqual({ timeout: 60_000, maxRetries: 0 })
   })
 
   it("keeps reasoning deltas out of user-visible text", async () => {

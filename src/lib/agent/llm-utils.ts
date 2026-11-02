@@ -1,4 +1,5 @@
 import { logDiagnosticError } from "@/lib/diagnostics"
+import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { generateText, Output, streamText } from "ai"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { createOpenAI } from "@ai-sdk/openai"
@@ -21,6 +22,8 @@ import {
 } from "@/lib/agent/planner"
 import type { AgentExecutorDeps, LlmHistoryMessage } from "@/lib/agent/executor-types"
 import { recordLlmUsageAsync } from "@/lib/billing/token-usage-bridge"
+import { budgetLanguageModel } from "@/lib/agent/budgeted-model"
+import { TaskBudgetError } from "@/lib/agent/task-budget"
 
 export type GenModel = Parameters<typeof generateText>[0]["model"]
 
@@ -45,9 +48,15 @@ export function mergeAbortSignals(primary?: AbortSignal | null, secondary?: Abor
 export function llmCallSettings(signal?: AbortSignal) {
   return {
     timeout: LLM_STREAM_TIMEOUT_MS,
-    maxRetries: 1,
+    // Budgeted execution records every provider attempt. A hidden SDK retry could bypass that journal.
+    maxRetries: 0,
     ...(signal ? { abortSignal: signal } : {}),
   }
+}
+
+export function budgetAgentModel(model: GenModel, deps: Pick<AgentExecutorDeps, "taskBudgetGuard">, details: { provider: string; model: string; purpose: string }): GenModel {
+  if (!deps.taskBudgetGuard) return model
+  return budgetLanguageModel(model as unknown as LanguageModelV3, deps.taskBudgetGuard, details) as unknown as GenModel
 }
 
 export function assertNotAborted(signal?: AbortSignal) {
@@ -513,7 +522,9 @@ export async function rewriteResearchSearchQuery(
           "deepseek_openai_compat"
         ),
       })
-      const model = openai.chat("deepseek-chat")
+      const model = budgetAgentModel(openai.chat("deepseek-chat"), deps, {
+        provider: "deepseek_openai_compat", model: "deepseek-chat", purpose: "research-query-rewrite",
+      })
       const historySlice = trimHistoryToContextLimit(
         extractLlmHistory(opts.history, opts.userInput),
         opts.userInput,
@@ -557,6 +568,7 @@ export async function rewriteResearchSearchQuery(
         return rewritten
       }
     } catch (e) {
+      if (e instanceof TaskBudgetError) throw e
       logDiagnosticError("[search] query rewrite fallback", e)
     }
   }
@@ -675,6 +687,7 @@ export async function generatePlanTextWithStructuredFallback(input: {
     })
     return { gen, usesStructuredJson: true }
   } catch (structuredErr) {
+    if (structuredErr instanceof TaskBudgetError) throw structuredErr
     logPlanCrashReason(structuredErr, `${input.context}: structured JSON generateText failed — trying plain-text fallback`)
     logLlmCallFailure(`${input.context}: structured JSON generateText failed`, structuredErr)
     try {

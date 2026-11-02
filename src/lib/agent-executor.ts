@@ -5,6 +5,7 @@ import { createAnthropic } from "@ai-sdk/anthropic"
 import { createOpenAI } from "@ai-sdk/openai"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { createOllama } from "ai-sdk-ollama"
+import { TaskBudgetError } from "@/lib/agent/task-budget"
 import { z } from "zod"
 import { normalizeReferenceSections } from "./reference-sections"
 import {
@@ -57,6 +58,7 @@ import {
   extractLlmHistory,
   formatResearchResultsForSessionContext,
   generatePlanTextWithStructuredFallback,
+  budgetAgentModel,
   isBrowser,
   isNetworkishError,
   keyForActiveProvider,
@@ -95,6 +97,7 @@ export class AgentExecutor {
   /** 本轮 run 内由工具节点写入的临时会话上下文（research 结果等），与 getChatHistory 合并。 */
   private sessionContextMessages: ChatHistoryEntry[] = []
   private currentWorkflowNodes: WorkflowNode[] = []
+  private toolRoundSequence = 0
 
   constructor(
     private deps: AgentExecutorDeps,
@@ -293,7 +296,9 @@ export class AgentExecutor {
         baseURL: normalizeOpenAICompatBaseUrlWithProxy(planBaseForDs, "deepseek_openai_compat"),
         fetch: planningFetch,
       })
-      const model = openai.chat(planModel)
+      const model = budgetAgentModel(openai.chat(planModel), this.deps, {
+        provider: "deepseek_openai_compat", model: planModel, purpose: "planner-deepseek",
+      })
       const planResult = await generatePlanTextWithStructuredFallback({
         context: "plan: DeepSeek",
         model,
@@ -314,7 +319,8 @@ export class AgentExecutor {
 
       if (active.providerId === "anthropic") {
         const provider = createAnthropic({ apiKey, baseURL: active.baseUrl, fetch: planningFetch })
-        const model = provider(normalizeModelId(active.providerId, active.model))
+        const modelId = normalizeModelId(active.providerId, active.model)
+        const model = budgetAgentModel(provider(modelId), this.deps, { provider: active.providerId, model: modelId, purpose: "planner" })
         planGen = await generateText({
           model,
           system: `${sysTextArray}\n\n${providerSelfIntro(active)}`,
@@ -325,7 +331,8 @@ export class AgentExecutor {
         })
       } else if (active.providerId === "google") {
         const provider = createGoogleGenerativeAI({ apiKey, baseURL: active.baseUrl, fetch: planningFetch })
-        const model = provider(normalizeModelId(active.providerId, active.model))
+        const modelId = normalizeModelId(active.providerId, active.model)
+        const model = budgetAgentModel(provider(modelId), this.deps, { provider: active.providerId, model: modelId, purpose: "planner" })
         planGen = await generateText({
           model,
           system: `${sysTextArray}\n\n${providerSelfIntro(active)}`,
@@ -340,7 +347,8 @@ export class AgentExecutor {
           baseURL: normalizeOpenAICompatBaseUrlWithProxy(active.baseUrl, active.providerId),
           fetch: planningFetch,
         })
-        const model = provider.chat(normalizeModelId(active.providerId, active.model))
+        const modelId = normalizeModelId(active.providerId, active.model)
+        const model = budgetAgentModel(provider.chat(modelId), this.deps, { provider: active.providerId, model: modelId, purpose: "planner" })
         const planResult = await generatePlanTextWithStructuredFallback({
           context: "plan: active cloud",
           model,
@@ -504,7 +512,9 @@ export class AgentExecutor {
         if (!src) throw new Error("MissingSourceContent")
 
         const provider = createOllama({ baseURL: this.deps.activeProvider.baseUrl })
-        const model = provider(this.deps.activeProvider.model)
+        const model = budgetAgentModel(provider(this.deps.activeProvider.model), this.deps, {
+          provider: "ollama", model: this.deps.activeProvider.model, purpose: "local-source-audit",
+        })
         const auditModel = this.deps.activeProvider.model
         const auditGen = await generateText({
           model,
@@ -561,6 +571,7 @@ export class AgentExecutor {
         } else {
           throw new Error("UnsupportedProvider")
         }
+        model = budgetAgentModel(model, this.deps, { provider: active.providerId, model: normalizedModel, purpose: "global-literature-review" })
 
         const reviewGen = await generateText({
           model,
@@ -583,6 +594,8 @@ export class AgentExecutor {
 
     const academicSearch = createAcademicSearchTool({
       ...this.effectiveSearchKeys(),
+      localOnly: this.deps.localOnly || this.deps.externalToolsAllowed === false,
+      retrieveLocalEvidence: this.deps.retrieveLocalEvidence,
     })
 
     const readLocalFile = this.deps.localFileTool ?? createFileTool()
@@ -665,6 +678,9 @@ export class AgentExecutor {
 
       try {
         this.throwIfAborted()
+        if ((n.type === "research" || n.type === "read_file") && this.deps.taskBudgetGuard) {
+          await this.deps.taskBudgetGuard.toolRound(`node:${n.id}:${Date.now()}:${this.toolRoundSequence++}`)
+        }
         if (n.type === "peer_review" && isPeerReviewGroupStart(nodes, ni)) {
           const group = collectPeerReviewGroup(nodes, ni)
           if (nodes.some((node) => node.type === "research") && sources.length === 0) {
@@ -721,6 +737,8 @@ export class AgentExecutor {
           const keysNow = this.effectiveSearchKeys()
           const academicSearch = createAcademicSearchTool({
             ...keysNow,
+            localOnly: this.deps.localOnly || this.deps.externalToolsAllowed === false,
+            retrieveLocalEvidence: this.deps.retrieveLocalEvidence,
             onLog: (line) => this.hooks.onNodeLog?.(n.id, line),
           })
 
@@ -943,6 +961,7 @@ export class AgentExecutor {
         continue
       } catch (e) {
         if (e instanceof JobSuspended) throw e
+        if (e instanceof TaskBudgetError) throw e
         if (this.deps.signal?.aborted || isAbortError(e) || isAgentCancellationError(e)) {
           this.markWorkflowCancelled(nodes, n.id)
           throw new AgentRunCancelledError()

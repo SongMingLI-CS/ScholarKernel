@@ -3,6 +3,7 @@ import { ACADEMIC_OUTPUT_DISCIPLINE } from "@/lib/agent/planner"
 import type { AgentExecutorDeps, AgentExecutorHooks, LlmHistoryMessage } from "@/lib/agent/executor-types"
 import {
   buildGenModelForActiveProvider,
+  budgetAgentModel,
   buildReasoningOutputTokenBudget,
   consumeStreamTextOutput,
   keyForActiveProvider,
@@ -37,6 +38,11 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
     if (!apiKey) throw new Error("MissingApiKey")
     model = buildGenModelForActiveProvider(active, runtimeKeys)
   }
+  model = budgetAgentModel(model, deps, {
+    provider: active.providerId,
+    model: normalizeModelId(active.providerId, active.model),
+    purpose: "direct-chat",
+  })
 
   const sys = [
     providerSelfIntro(active),

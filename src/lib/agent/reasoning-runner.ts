@@ -8,6 +8,7 @@ import {
   asRecord,
   buildGenModelForCloudInference,
   buildReasoningOutputTokenBudget,
+  budgetAgentModel,
   consumeStreamTextOutput,
   llmCallSettings,
   logLlmCallFailure,
@@ -119,7 +120,12 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
           },
         }
       : n
-  const model = buildGenModelForCloudInference(active, runtimeKeys, inferNode)
+  const rawModel = buildGenModelForCloudInference(active, runtimeKeys, inferNode)
+  const model = budgetAgentModel(rawModel, deps, {
+    provider: active.providerId === "ollama" ? "deepseek_openai_compat" : active.providerId,
+    model: typeof inferNode.metadata?.inferenceModel === "string" ? inferNode.metadata.inferenceModel : normalizedModel,
+    purpose: `reasoning:${n.id}`,
+  })
 
   hooks.onNodeLog?.(n.id, "开始流式推理：streamText(...)")
   hooks.onStreamFlush?.({ nodeId: n.id, reason: "pre-reasoning-stream" })

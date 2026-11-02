@@ -11,7 +11,7 @@ describe.skipIf(!enabled)("durable Job normal lifecycle in isolated Postgres", (
   let userId: string
   beforeAll(async () => {
     const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid")
-    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55446/scholar_upgrade")
+    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55447/scholar_upgrade")
     const { prisma } = await import("@/lib/prisma")
     userId = `durable-fixture-${randomUUID()}`
     session.userId = userId
@@ -145,6 +145,53 @@ describe.skipIf(!enabled)("durable Job normal lifecycle in isolated Postgres", (
     expect(await claimNextJob("bounded-worker")).toBeNull()
     expect((await prisma.agentJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("failed")
     await expect(retryDurableJob(userId, job.id)).rejects.toThrow("JobNotRetryable")
+  })
+
+  it("atomically shares worst-case cost across concurrent calls, cancellation and worker recovery", async () => {
+    const { createDurableJob, claimNextJob, requestJobCancellation } = await import("@/lib/agent/durable-jobs")
+    const { createPrismaTaskBudgetGuard } = await import("@/lib/agent/task-budget-store")
+    const { prisma } = await import("@/lib/prisma")
+    const policy = { currency: "CNY" as const, maxCalls: 4, maxToolRounds: 2, maxInputTokens: 100, maxOutputTokens: 10,
+      maxCostMicroCny: 15, externalToolsAllowed: false,
+      models: [{ provider: "ollama", model: "fixture", inputMicroCnyPerToken: 1, outputMicroCnyPerToken: 1 }] }
+
+    const concurrentJob = await createDurableJob(userId, input(), policy)
+    const concurrentClaim = await claimNextJob("budget-concurrent")
+    expect(concurrentClaim?.id).toBe(concurrentJob.id)
+    const concurrentGuard = createPrismaTaskBudgetGuard({ jobId: concurrentJob.id, userId, leaseOwner: concurrentClaim!.leaseOwner! })
+    const reserved = await Promise.allSettled([
+      concurrentGuard.reserveNext("ollama", "fixture", 1, 10, "concurrent-a"),
+      concurrentGuard.reserveNext("ollama", "fixture", 1, 10, "concurrent-b"),
+    ])
+    expect(reserved.filter(item => item.status === "fulfilled")).toHaveLength(1)
+    const rejected = reserved.find(item => item.status === "rejected") as PromiseRejectedResult
+    expect(String(rejected.reason)).toContain("BudgetCostLimit")
+    expect(await concurrentGuard.snapshot()).toMatchObject({ heldMicroCny: 11, spentMicroCny: 0, calls: [{ status: "reserved" }] })
+    await prisma.agentJob.update({ where: { id: concurrentJob.id }, data: { status: "failed" } })
+
+    const recoveryJob = await createDurableJob(userId, input(), { ...policy, maxCostMicroCny: 1000 })
+    const firstClaim = await claimNextJob("budget-before-crash")
+    expect(firstClaim?.id).toBe(recoveryJob.id)
+    const oldGuard = createPrismaTaskBudgetGuard({ jobId: recoveryJob.id, userId, leaseOwner: firstClaim!.leaseOwner! })
+    const sent = await oldGuard.reserveNext("ollama", "fixture", 1, 10, "in-flight-before-crash")
+    await oldGuard.sent(sent.id)
+    await prisma.agentJob.update({ where: { id: recoveryJob.id }, data: { leaseExpiresAt: new Date(0) } })
+    const replacement = await claimNextJob("budget-after-crash")
+    expect(replacement?.id).toBe(recoveryJob.id)
+    const replacementGuard = createPrismaTaskBudgetGuard({ jobId: recoveryJob.id, userId, leaseOwner: replacement!.leaseOwner! })
+    await expect(oldGuard.reserveNext("ollama", "fixture", 1, 10)).rejects.toThrow("BudgetLeaseLost")
+    await expect(replacementGuard.reserveNext("ollama", "fixture", 1, 10)).rejects.toThrow("BudgetUnresolvedCall")
+    expect(await replacementGuard.snapshot()).toMatchObject({ heldMicroCny: 11, calls: [{ id: sent.id, epoch: firstClaim!.leaseOwner, status: "sent" }] })
+    await prisma.agentJob.update({ where: { id: recoveryJob.id }, data: { status: "failed" } })
+
+    const cancelledJob = await createDurableJob(userId, input(), policy)
+    const cancelClaim = await claimNextJob("budget-cancel")
+    expect(cancelClaim?.id).toBe(cancelledJob.id)
+    const cancelGuard = createPrismaTaskBudgetGuard({ jobId: cancelledJob.id, userId, leaseOwner: cancelClaim!.leaseOwner! })
+    await requestJobCancellation(userId, cancelledJob.id)
+    await expect(cancelGuard.reserveNext("ollama", "fixture", 1, 1)).rejects.toThrow("BudgetJobCancelled")
+    const cancelledState = await prisma.agentJob.findUniqueOrThrow({ where: { id: cancelledJob.id } })
+    expect(cancelledState.runConfig).toMatchObject({ taskBudget: { calls: [], heldMicroCny: 0, spentMicroCny: 0 } })
   })
 
   it("reconnects to the actual SSE route from a stable cursor without execution", async () => {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { prisma } from "@/lib/prisma"
 import type { Prisma, AgentJobStatus } from "../../../generated/prisma/client"
 import type { AgentRunInput } from "@/lib/agent-server-run"
+import { freshBudget, serverBudgetPolicy, type BudgetPolicy } from "./task-budget"
 
 export type DurableJobInput = {
   userInput: string
@@ -24,7 +25,7 @@ export async function appendJobEvent(tx: Prisma.TransactionClient, jobId: string
   return job
 }
 
-export async function createDurableJob(userId: string, input: DurableJobInput) {
+export async function createDurableJob(userId: string, input: DurableJobInput, budgetPolicy: BudgetPolicy = serverBudgetPolicy(input.provider.providerId, input.provider.model)) {
   return prisma.$transaction(async tx => {
     if (input.conversationId) {
       const conversation = await tx.conversation.findFirst({ where: { id: input.conversationId, userId } })
@@ -38,7 +39,7 @@ export async function createDurableJob(userId: string, input: DurableJobInput) {
     const job = await tx.agentJob.create({ data: {
       userId, input: input.userInput, provider: jsonValue(input.provider), executionMode: "durable",
       conversationId: input.conversationId, assistantMessageId: input.assistantMessageId,
-      runConfig: jsonValue({ chatHistory: input.chatHistory, inference: input.inference, localOnly: input.localOnly, planRetryMessage: input.planRetryMessage }),
+      runConfig: jsonValue({ chatHistory: input.chatHistory, inference: input.inference, localOnly: input.localOnly, planRetryMessage: input.planRetryMessage, taskBudget: freshBudget(budgetPolicy) }),
     } })
     return appendJobEvent(tx, job.id, "job_created", { jobId: job.id, workflowVersion: 1 })
   })

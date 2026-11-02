@@ -1,5 +1,6 @@
 import type { HumanInterventionDecision, InterventionPendingEvent } from "@/lib/agent/human-intervention-gate"
 import type { RecordTokenUsageInput } from "@/lib/billing/token-usage-bridge"
+import type { TaskBudgetGuard } from "@/lib/agent/task-budget"
 import type { PeerReviewCheckpointData } from "@/lib/agent/peer-review-checkpoint"
 import type { AcademicSearchHit } from "@/lib/tools/search-tool"
 import type { ChatHistoryEntry, ActiveProviderConfig, WorkflowNode } from "@/lib/agent/planner"
@@ -37,6 +38,9 @@ export type AgentExecutorDeps = {
   userId?: string
   conversationId?: string
   jobId?: string
+  /** Shared per-Job budget journal; injected only by trusted server execution. */
+  taskBudgetGuard?: TaskBudgetGuard
+  externalToolsAllowed?: boolean
   /** 异步写入 Token 审计；由 agent-server-run 注入 */
   trackUsageWrite?: (write: Promise<unknown>) => void
   recordTokenUsage?: (input: RecordTokenUsageInput) => void

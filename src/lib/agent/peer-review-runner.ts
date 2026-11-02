@@ -28,6 +28,7 @@ import {
 import {
   buildReasoningOutputTokenBudget,
   buildGenModelForCloudInference,
+  budgetAgentModel,
   consumeStreamTextOutput,
   llmCallSettings,
   logLlmCallFailure,
@@ -148,8 +149,13 @@ async function defaultGenerateReviewStream(
 
   const active = deps.activeProvider
   const runtimeKeys = deps.getRuntimeKeys?.() ?? deps.runtimeKeys
-  const model = buildGenModelForCloudInference(active, runtimeKeys, node)
-  const modelUsed = normalizeModelId(active.providerId, active.model)
+  const rawModel = buildGenModelForCloudInference(active, runtimeKeys, node)
+  const modelUsed = typeof node.metadata?.inferenceModel === "string" ? node.metadata.inferenceModel : normalizeModelId(active.providerId, active.model)
+  const model = budgetAgentModel(rawModel, deps, {
+    provider: active.providerId === "ollama" ? "deepseek_openai_compat" : active.providerId,
+    model: modelUsed,
+    purpose: `peer-review:${personaId}`,
+  })
 
   const streamed = streamText({
     model,

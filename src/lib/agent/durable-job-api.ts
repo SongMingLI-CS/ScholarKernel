@@ -14,6 +14,11 @@ export async function createDurableJobResponse(userId: string, body: unknown) {
   if (process.env.AGENT_DURABLE_JOBS !== "1") return jsonError("DurableJobsDisabled: 请先启用独立 Worker", 503)
   const parsed = schema.safeParse(body)
   if (!parsed.success) return jsonError("Invalid durable Job configuration", 400)
-  const job = await createDurableJob(userId, parsed.data)
-  return jsonOk(job, { status: 202 })
+  try {
+    const job = await createDurableJob(userId, parsed.data)
+    return jsonOk(job, { status: 202 })
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Budget")) return jsonError(error.message, 503)
+    throw error
+  }
 }
