@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'">
+<title>文献证据人工盲评</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.65 system-ui,sans-serif;margin:0;color:#192e3c;background:#f4f6f8}header,main{max-width:1440px;margin:auto;padding:24px}h1{font-size:27px;margin:0}h2{font-size:20px}h3{font-size:17px}p{margin:10px 0}article{background:#fff;border:1px solid #cbd5df;border-radius:12px;padding:22px;margin:24px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}button,input,select,textarea{font:inherit}button{cursor:pointer;padding:7px 12px;background:#fff;border:1px solid #8b9eac;border-radius:6px}button:hover{background:#e6eff4}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #216c94;outline-offset:2px}input,select,textarea{padding:6px;border:1px solid #8b9eac;border-radius:4px}textarea{width:100%;min-height:75px;resize:vertical}label{display:block;margin:10px 0}label:has(input[type=checkbox]){display:flex;align-items:start;gap:8px}input[type=checkbox]{margin-top:7px}fieldset{margin:16px 0;padding:16px;border:1px solid #adbdc8;border-radius:8px}legend{font-weight:650}small{color:#4a6070}.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.comparison{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}.evidence{max-height:70vh;overflow:auto;padding:0 12px}.source{border-left:4px solid #acc0ce;padding:5px 14px;margin:18px 0}.source.selected{border-color:#166a94;background:#edf6fa}.answer button{font-size:inherit;padding:0 3px;border:0;background:#e8f1f6;color:#125d83}.record-status{color:#755313;background:#fff6df;padding:8px 12px;border-radius:6px}.notice{border-left:4px solid #477f9c;padding-left:16px}#status{min-height:32px}#progress{font-weight:700}#import{max-width:100%}@media(max-width:800px){header,main{padding:16px}.comparison{grid-template-columns:1fr}.evidence{max-height:45vh}article{padding:14px}}
+</style>
+<header><h1>文献证据人工盲评</h1>
+<p>独立阅读问题、回答和原始证据，手工拆分事实性原子论断。“问题缺少支持”与“回答中的论断缺少支持”是不同判断；正确表达不确定性不应自动判错。引用能找到不代表支持论断。</p>
+<p>supported＝充分支持；partially_supported＝部分支持；contradicted＝来源反驳；insufficient_evidence＝给定证据不足。非事实性建议请注明。页面不生成标签或分数；完整性依赖评审者声明，不代表独立认证。</p>
+<p class="notice">草稿是人工编辑进度，不是正式研究结果。本机自动保存仅用于当前材料；可手动恢复或导入备份。请另存草稿防止浏览器清理数据。标注文件中的完成状态也只代表该标注者的人工声明；有争议时保持 disputed，交由人工裁决。</p>
+<label>标注者代号 <input id="annotator" autocomplete="off"></label>
+<div class="toolbar"><button id="save">保存本机草稿</button><button id="load">恢复本机草稿</button><button id="draft-export">导出草稿 JSON</button><button id="export">导出人工标注 JSONL</button></div>
+<label>导入草稿或人工标注文件 <input id="import" type="file" accept=".json,.jsonl,application/json,application/x-ndjson"></label>
+<p id="progress">人工确认 0/3</p><p id="status" role="status" aria-live="polite">所有记录默认 pending。未完成标注可导出草稿；正式评分前须独立复核全部回答。</p>
+</header><main id="reviews"></main>
+<script id="data" type="application/json">__BLIND_DATA__</script>
+<script>
+'use strict';
+const packet=JSON.parse(document.getElementById('data').textContent);
+const packetHash='__PACKET_SHA256__';
+const storageName='scholarkernel-blind-draft-v1:'+packetHash;
+const labels=['supported','partially_supported','contradicted','insufficient_evidence'];
+const records=[];
+const annotator=document.getElementById('annotator'),status=document.getElementById('status');
+function el(tag,text,parent){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(parent)parent.append(e);return e}
+function labeled(parent,text,tag='textarea'){const l=el('label',undefined,parent);l.append(document.createTextNode(text));const e=el(tag,undefined,l);return e}
+function checkbox(parent,text){const l=el('label',undefined,parent),e=el('input',undefined,l);e.type='checkbox';l.append(document.createTextNode(text));return e}
+function canonical(value){if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';return JSON.stringify(value)}
+function rowIdentity(row){return {blind_id:row.blind_id,question:row.question,answer:row.answer,sources:row.sources}}
+function validIdentity(rows){return Array.isArray(rows)&&rows.length===packet.length&&rows.every((row,i)=>canonical(rowIdentity(row))===canonical(packet[i]))}
+function citationArray(raw){const refs=JSON.parse(raw);if(!Array.isArray(refs))throw Error('引用标注必须是 JSON 数组');for(const ref of refs){if(!ref||typeof ref!=='object'||typeof ref.token!=='string'||typeof ref.source_id!=='string'||!labels.includes(ref.evidence_relation)||typeof ref.evidence_span!=='string')throw Error('每条引用须有 token、source_id、evidence_relation 和 evidence_span');}return refs}
+function claimError(row,claim,confirmed){if(!claim.text.trim()||!row.answer.includes(claim.text.trim()))return '论断须是回答中的连续原文';if(claim.factual&&confirmed&&!labels.includes(claim.support_label))return '事实性论断尚未选择支持性标签';try{citationArray(claim.citations)}catch(e){return e.message}return null}
+function claimValues(c){return {text:c.text.value,factual:c.factual.checked,support_label:c.label.value||null,citations:c.citations.value,review_notes:c.notes.value}}
+function recordValues(r){return {blind_id:r.row.blind_id,claims:r.claims.map(claimValues),confirmed:r.confirm.checked,disputed:r.disputed.checked,human_quality_notes:r.quality.value}}
+function draft(){return {format:'scholarkernel-blind-draft',version:1,provenance:'manual-review-draft',packet_sha256:packetHash,packet,annotator_id:annotator.value,records:records.map(recordValues)}}
+function incomplete(r){const missing=[];if(!annotator.value.trim())missing.push('未填标注者');if(!r.claims.length)missing.push('未拆分论断');r.claims.forEach((c,i)=>{const issue=claimError(r.row,claimValues(c),true);if(issue)missing.push('论断 '+(i+1)+'：'+issue)});if(!r.confirm.checked)missing.push('未人工确认覆盖');if(r.disputed.checked)missing.push('存在待裁决争议');return missing}
+function updateProgress(){let done=0;for(const r of records){const missing=incomplete(r);if(!missing.length)done++;r.state.textContent=missing.length?'未完成：'+missing.join('；'):'已声明人工确认（可重新编辑）'}document.getElementById('progress').textContent='人工确认 '+done+'/'+packet.length}
+function saveLocal(manual=false){try{localStorage.setItem(storageName,JSON.stringify(draft()));if(manual)status.textContent='本机草稿已保存。仍请定期导出文件备份。'}catch{status.textContent='本机存储不可用，请导出草稿 JSON 保存进度。'}}
+function edited(r){if(r)r.confirm.checked=false;updateProgress();saveLocal()}
+function addClaim(r,initial={},index=r.claims.length){
+ const field=document.createElement('fieldset');const legend=el('legend','人工原子论断',field);
+ const text=labeled(field,'论断原文');text.value=initial.text||'';
+ const factual=checkbox(field,'事实性论断');factual.checked=initial.factual===true;
+ const label=labeled(field,'支持性标签','select');label.setAttribute('aria-label','支持性标签');for(const value of ['',...labels]){const o=el('option',value||'请选择',label);o.value=value}label.value=initial.support_label||'';
+ const citations=labeled(field,'引用标注 JSON');citations.value=initial.citations??'[]';
+ el('small','数组对象字段：token、source_id、evidence_relation、evidence_span。未引用填 []。不可解析或不支持的引用也请如实保留。',field);
+ const notes=labeled(field,'论断复查备注');notes.value=initial.review_notes||'';
+ const actions=el('div',undefined,field);actions.className='toolbar';const split=el('button','按光标拆分',actions),remove=el('button','移除论断',actions);
+ const c={field,legend,text,factual,label,citations,notes};r.claims.splice(index,0,c);r.container.insertBefore(field,r.container.children[index]||null);
+ for(const control of [text,factual,label,citations,notes])control.addEventListener('input',()=>edited(r));
+ split.onclick=()=>{const position=text.selectionStart;if(position<=0||position>=text.value.length){status.textContent='请先在论断原文内部放置光标，再拆成两条。';text.focus();return}const left=text.value.slice(0,position).trim(),right=text.value.slice(position).trim();if(!left||!right){status.textContent='拆分后的两条论断都须包含原文。';return}const at=r.claims.indexOf(c);r.claims.splice(at,1);field.remove();addClaim(r,{text:left},at);addClaim(r,{text:right},at+1);renumber(r);edited(r);status.textContent='已按人工光标拆分。请分别核对事实性、标签和引用，原确认已清除。'};
+ remove.onclick=()=>{r.claims.splice(r.claims.indexOf(c),1);field.remove();renumber(r);edited(r)};
+ renumber(r);return c;
+}
+function renumber(r){r.claims.forEach((c,i)=>c.legend.textContent='人工原子论断 '+(i+1))}
+function renderAnswer(parent,row,sourceElements){
+ const answer=el('pre',undefined,parent);answer.className='answer';const re=/\[\d+\]/g;let end=0;
+ for(const match of row.answer.matchAll(re)){answer.append(document.createTextNode(row.answer.slice(end,match.index)));const token=match[0],button=el('button',token,answer);button.setAttribute('aria-label','定位引用 '+token);button.onclick=()=>{for(const source of sourceElements.values())source.classList.remove('selected');const source=sourceElements.get(token);if(!source){status.textContent='引用 '+token+' 在给定证据中不可解析，请在标注中如实记录。';return}source.classList.add('selected');source.scrollIntoView({block:'nearest'});source.focus({preventScroll:true});status.textContent='已定位引用 '+token+'。请人工核验具体支持片段。'};end=match.index+token.length}
+ answer.append(document.createTextNode(row.answer.slice(end)));
+}
+for(const row of packet){
+ const article=el('article',undefined,document.getElementById('reviews'));el('h2','Blind ID: '+row.blind_id,article);el('h3','原问题',article);el('pre',row.question,article);
+ const comparison=el('div',undefined,article);comparison.className='comparison';const left=el('section',undefined,comparison),right=el('section',undefined,comparison);right.className='evidence';el('h3','原始回答',left);el('h3','原始证据对照',right);
+ const sourceElements=new Map();for(const source of row.sources){const d=el('div',undefined,right);d.className='source';d.tabIndex=-1;sourceElements.set(source.citation_token,d);el('strong',source.citation_token+' · '+source.source_id,d);el('p',source.title||'',d);el('pre',source.text,d);el('small','页码：'+(source.page_number??'未提供'),d)}renderAnswer(left,row,sourceElements);
+ const r={row,claims:[],container:el('div',undefined,article)};records.push(r);const add=el('button','添加原子论断',article);add.onclick=()=>{addClaim(r);edited(r)};
+ r.confirm=checkbox(article,'已人工确认全部原子论断及回答覆盖');r.disputed=checkbox(article,'存在待人工裁决的争议');r.quality=labeled(article,'人工质性观察（可选）');r.state=el('p',undefined,article);r.state.className='record-status';
+ r.confirm.onchange=()=>{if(r.confirm.checked){const values=recordValues(r);const problems=values.claims.map(c=>claimError(row,c,true)).filter(Boolean);if(!annotator.value.trim()||!values.claims.length||problems.length){r.confirm.checked=false;status.textContent='无法确认：请填写身份、论断原文、事实标签和合法引用数组。';}}updateProgress();saveLocal()};
+ r.disputed.onchange=()=>{updateProgress();saveLocal()};r.quality.oninput=()=>edited(r);
+}
+annotator.oninput=()=>{for(const r of records)r.confirm.checked=false;edited()};
+function validateDraft(value){
+ if(!value||value.format!=='scholarkernel-blind-draft'||value.version!==1||value.provenance!=='manual-review-draft'||value.packet_sha256!==packetHash||!validIdentity(value.packet))throw Error('草稿材料指纹、顺序、身份、问题、回答或证据不匹配');
+ if(typeof value.annotator_id!=='string'||!Array.isArray(value.records)||value.records.length!==packet.length)throw Error('草稿结构不完整');
+ value.records.forEach((r,i)=>{if(!r||r.blind_id!==packet[i].blind_id||!Array.isArray(r.claims)||typeof r.confirmed!=='boolean'||typeof r.disputed!=='boolean'||typeof r.human_quality_notes!=='string')throw Error('记录结构或顺序不匹配');for(const c of r.claims){if(!c||typeof c.text!=='string'||typeof c.factual!=='boolean'||!(c.support_label===null||labels.includes(c.support_label))||typeof c.citations!=='string'||typeof c.review_notes!=='string')throw Error('论断结构不合法');}if(r.confirmed&&(!value.annotator_id.trim()||!r.claims.length||r.claims.some(c=>claimError(packet[i],c,true))))throw Error('完成声明缺少有效人工标注');});
+ return value;
+}
+function annotationsToDraft(rows){
+ if(!validIdentity(rows))throw Error('标注的身份、顺序、问题、回答或证据不匹配');const ids=new Set(rows.map(r=>r.annotator_id||''));if(ids.size!==1)throw Error('请分别导入同一标注者的文件');
+ const value={...draft(),annotator_id:rows[0].annotator_id||'',records:rows.map(r=>{
+  if(!['pending','disputed','complete'].includes(r.annotation_status)||typeof r.claims_confirmed_by_human!=='boolean'||typeof r.coverage_reviewed!=='boolean'||!Array.isArray(r.claims))throw Error('人工状态字段不合法');
+  const confirmed=r.claims_confirmed_by_human&&r.coverage_reviewed;
+  if((r.annotation_status==='complete'&&!confirmed)||(r.annotation_status==='pending'&&confirmed))throw Error('完成状态与人工确认声明不一致');
+  const claimIds=r.claims.map(c=>c.claim_id);if(claimIds.some(id=>typeof id!=='string'||!id)||new Set(claimIds).size!==claimIds.length)throw Error('论断 ID 缺失或重复');
+  return {blind_id:r.blind_id,confirmed,disputed:r.annotation_status==='disputed',human_quality_notes:r.human_quality_notes||'',claims:r.claims.map(c=>({text:c.text,factual:c.factual,support_label:c.support_label,citations:JSON.stringify(c.citations),review_notes:c.review_notes||''}))};
+ })};return validateDraft(value);
+}
+function restore(value){validateDraft(value);annotator.value=value.annotator_id;value.records.forEach((entry,i)=>{const r=records[i];r.container.replaceChildren();r.claims=[];for(const claim of entry.claims)addClaim(r,claim);r.confirm.checked=entry.confirmed;r.disputed.checked=entry.disputed;r.quality.value=entry.human_quality_notes});updateProgress();saveLocal();status.textContent='已恢复同一材料的人工草稿。完成标记仅恢复原人工声明，请继续独立复核。'}
+document.getElementById('save').onclick=()=>saveLocal(true);
+document.getElementById('load').onclick=()=>{try{const text=localStorage.getItem(storageName);if(!text)throw Error('本机没有当前材料的草稿');restore(JSON.parse(text))}catch(e){status.textContent='拒绝恢复：'+e.message}};
+document.getElementById('import').onchange=async event=>{try{const file=event.target.files[0];if(!file)return;const text=await file.text();let value;try{value=JSON.parse(text)}catch{value=text.split(/\r?\n/).filter(line=>line.trim()).map(line=>JSON.parse(line))}restore(Array.isArray(value)?annotationsToDraft(value):validateDraft(value))}catch(e){status.textContent='拒绝导入：'+e.message}finally{event.target.value=''}};
+function download(text,name,type){const url=URL.createObjectURL(new Blob([text],{type})),a=el('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+document.getElementById('draft-export').onclick=()=>{download(JSON.stringify(draft(),null,2)+'\n','manual-review-draft.json','application/json;charset=utf-8');status.textContent='已导出人工草稿。未确认条目仍为 pending；此文件不用于正式评分。'};
+document.getElementById('export').onclick=()=>{
+ try{const output=records.map(r=>{const values=recordValues(r);const claims=values.claims.map((c,i)=>{const issue=claimError(r.row,c,false);if(issue)throw Error('Blind ID '+r.row.blind_id+' / 论断 '+(i+1)+'：'+issue+'。可先导出草稿保存未完成内容。');return {claim_id:'c'+(i+1),text:c.text.trim(),factual:c.factual,support_label:c.support_label,citations:citationArray(c.citations),review_notes:c.review_notes}});const complete=incomplete(r).length===0;return {...r.row,claims,annotator_id:annotator.value.trim()||null,annotation_status:r.disputed.checked?'disputed':complete?'complete':'pending',claims_confirmed_by_human:complete,coverage_reviewed:complete,human_quality_notes:values.human_quality_notes}});download(output.map(row=>JSON.stringify(row)).join('\n')+'\n','human-annotations.jsonl','application/x-ndjson;charset=utf-8');const count=output.filter(row=>row.annotation_status!=='complete').length;status.textContent=count?'已导出，仍有 '+count+' 份未完成或待裁决。请勿作为完整评分输入。':'已导出人工声明完整的标注。请交协调者核验；本页未计算分数。';}catch(e){status.textContent='请检查：'+e.message}
+};
+updateProgress();try{if(localStorage.getItem(storageName))status.textContent='发现本机草稿。点击“恢复本机草稿”可继续；页面当前仍为 pending。'}catch{status.textContent='本机存储不可用，请使用草稿文件导入与导出。'}
+</script></html>
