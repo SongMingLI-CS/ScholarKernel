@@ -8,7 +8,7 @@ describe.skipIf(!enabled)("token usage persistence in isolated Postgres", () => 
 
   beforeAll(async () => {
     const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid")
-    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55446/scholar_upgrade")
+    expect(`${url.hostname}:${url.port}${url.pathname}`).toBe("127.0.0.1:55447/scholar_upgrade")
     const { prisma } = await import("@/lib/prisma")
     await prisma.user.create({ data: { id: userId } })
   })

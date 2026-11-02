@@ -7,7 +7,7 @@ describe.skipIf(!enabled)("owned academic data in isolated Postgres", () => {
   it("reads a document, updates a message, and persists one normal approval", async () => {
     const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid")
     expect(url.hostname).toBe("127.0.0.1")
-    expect(url.port).toBe("55446")
+    expect(url.port).toBe("55447")
     expect(url.pathname).toBe("/scholar_upgrade")
     const { prisma } = await import("@/lib/prisma")
     const { readOwnedDocument } = await import("@/lib/document-service")
