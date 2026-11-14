@@ -161,21 +161,15 @@ describe("不变量 4：路由不得裸读请求体", () => {
     expect(offenders).toEqual([])
   })
 
-  /**
-   * `formData()` 是唯一被允许的例外，因为它没有「边读边限」的替代品：
-   * multipart 必须先解析才知道文件字段在哪。代价是必须**先用 content-length
-   * 挡一层**，所以允许清单只有一个文件，且该文件必须同时出现 content-length 检查。
-   */
-  it("formData() 仅允许出现在做了 content-length 预检的 upload 路由里", () => {
-    const allowed = new Set(["app/api/documents/parse/route.ts"])
-    const offenders = SOURCE_FILES.filter((f) => /\b(req|request)\.formData\(\)/.test(read(f)))
-      .map(rel)
-      .filter((r) => !allowed.has(r))
-    expect(offenders).toEqual([])
+  /** Multipart 必须先解析字段，但读取完整 body 之前必须对有长度和分块请求都设上限。 */
+  it("multipart upload 使用流式有界读取后才解析", () => {
+    const route = read(join(SRC, "app/api/documents/parse/route.ts"))
+    const reader = read(join(SRC, "lib/api-utils.ts"))
 
-    for (const file of allowed) {
-      const src = read(join(SRC, file))
-      expect(src).toContain("content-length")
-    }
+    expect(route).toContain("readBoundedBytesDetailed(req, MAX_UPLOAD_REQUEST_BYTES)")
+    expect(route.indexOf("readBoundedBytesDetailed")).toBeLessThan(route.indexOf(".formData()"))
+    expect(reader).toContain('req.headers.get("content-length")')
+    expect(reader).toContain("total > maxBytes")
+    expect(reader).toContain("reader.cancel()")
   })
 })

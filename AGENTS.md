@@ -3,7 +3,7 @@
 ## 仓库
 
 - **产品主仓**：[github.com/SongMingLI-CS/ScholarKernel](https://github.com/SongMingLI-CS/ScholarKernel)
-- **本目录**：`scholarkernel-web` — ScholarKernel Web 客户端（Next.js + App Router API + Prisma SQLite）
+- **本目录**：`scholarkernel-web` — ScholarKernel Web 客户端（Next.js + App Router API + Prisma PostgreSQL）
 
 ## Next.js 16
 
@@ -21,7 +21,7 @@
 
 ## 技术栈
 
-Next.js 16 · React 19 · TypeScript · Prisma (SQLite) · Zustand · Vercel AI SDK · Tailwind 4
+Next.js 16 · React 19 · TypeScript · Prisma (PostgreSQL) · Zustand · Vercel AI SDK · Tailwind 4
 
 ## 关键路径
 

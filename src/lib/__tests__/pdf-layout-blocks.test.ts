@@ -111,6 +111,32 @@ describe("pdf layout block extraction", () => {
     ])
   })
 
+  it("uses PDF page-tree Kids order when page objects are serialized out of display order", () => {
+    const secondPageStream = "BT 50 700 Td (Logical page two) Tj ET"
+    const firstPageStream = "BT 50 700 Td (Logical page one) Tj ET"
+    const pdf = Buffer.from(
+      [
+        "%PDF-1.7",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+        "2 0 obj\n<< /Type /Pages /Kids [4 0 R 3 0 R] /Count 2 >>\nendobj",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R >>\nendobj",
+        `5 0 obj\n<< /Length ${secondPageStream.length} >>\nstream\n${secondPageStream}\nendstream\nendobj`,
+        "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 700 800] /Contents 6 0 R >>\nendobj",
+        `6 0 obj\n<< /Length ${firstPageStream.length} >>\nstream\n${firstPageStream}\nendstream\nendobj`,
+        "trailer\n<< /Root 1 0 R >>\n%%EOF",
+      ].join("\n"),
+      "latin1"
+    )
+
+    const out = extractPdfLayoutBlocks(pdf)
+
+    expect(out.blocks.map((block) => [block.text, block.page])).toEqual([
+      ["Logical page two", 2],
+      ["Logical page one", 1],
+    ])
+    expect(out.pageGeometries.map((page) => page.width)).toEqual([700, 600])
+  })
+
   it("falls back to plain text when no positioned block is found", () => {
     const pdf = buildPdf({ pages: [{ streams: ["q 1 0 0 1 0 0 cm Q"] }] })
     const out = extractPdfLayoutBlocks(pdf)

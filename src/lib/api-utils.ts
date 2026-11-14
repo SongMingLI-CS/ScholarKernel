@@ -38,6 +38,10 @@ export type BoundedTextResult =
   | { ok: true; text: string }
   | { ok: false; reason: "too_large" | "invalid_encoding" }
 
+export type BoundedBytesResult =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; reason: "too_large" }
+
 /**
  * 有界读取请求体文本，并报告失败原因。
  *
@@ -49,10 +53,24 @@ export async function readBoundedTextDetailed(
   req: Request,
   maxBytes = resolveMaxJsonBodyBytes()
 ): Promise<BoundedTextResult> {
+  const result = await readBoundedBytesDetailed(req, maxBytes)
+  if (!result.ok) return result
+  try {
+    return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(result.bytes) }
+  } catch {
+    return { ok: false, reason: "invalid_encoding" }
+  }
+}
+
+/** Bounded binary read for multipart uploads and other non-text request bodies. */
+export async function readBoundedBytesDetailed(
+  req: Request,
+  maxBytes = resolveMaxJsonBodyBytes()
+): Promise<BoundedBytesResult> {
   const declaredRaw = req.headers.get("content-length")
   const declared = declaredRaw === null ? Number.NaN : Number.parseInt(declaredRaw, 10)
   if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, reason: "too_large" }
-  if (!req.body) return { ok: true, text: "" }
+  if (!req.body) return { ok: true, bytes: new Uint8Array() }
 
   const reader = req.body.getReader()
   const chunks: Uint8Array[] = []
@@ -83,11 +101,7 @@ export async function readBoundedTextDetailed(
     buf.set(c, offset)
     offset += c.byteLength
   }
-  try {
-    return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(buf) }
-  } catch {
-    return { ok: false, reason: "invalid_encoding" }
-  }
+  return { ok: true, bytes: buf }
 }
 
 /** 有界读取请求体文本。超限或编码非法一律返回 `null`。 */

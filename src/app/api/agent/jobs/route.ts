@@ -17,7 +17,7 @@ import {
 import { runAgentOnServer } from "@/lib/agent-server-run"
 import { assertQuotaAvailable, jsonQuotaExceeded, QuotaExceededError } from "@/lib/billing/quota-gate"
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
-import type { ActiveProviderConfig } from "@/lib/agent/planner"
+import type { ActiveProviderConfig, WorkflowNode } from "@/lib/agent/planner"
 import type { AgentExecutorDeps } from "@/lib/agent/executor-types"
 
 type AgentJobBody = {
@@ -34,6 +34,25 @@ function isValidProvider(p: unknown): p is ActiveProviderConfig {
   if (!p || typeof p !== "object") return false
   const rec = p as Record<string, unknown>
   return typeof rec.providerId === "string" && typeof rec.model === "string"
+}
+
+function mergeNodePatch(nodes: unknown[] | undefined, id: string, patch: Partial<WorkflowNode>): unknown[] {
+  const next = Array.isArray(nodes) ? [...nodes] : []
+  const index = next.findIndex(
+    (node) => node !== null && typeof node === "object" && !Array.isArray(node) && (node as WorkflowNode).id === id
+  )
+  const current =
+    index >= 0 && next[index] !== null && typeof next[index] === "object" && !Array.isArray(next[index])
+      ? (next[index] as WorkflowNode)
+      : ({ id } as WorkflowNode)
+  const metadata = {
+    ...(current.metadata && typeof current.metadata === "object" ? current.metadata : {}),
+    ...(patch.metadata && typeof patch.metadata === "object" ? patch.metadata : {}),
+  }
+  const merged = { ...current, ...patch, id, metadata }
+  if (index >= 0) next[index] = merged
+  else next.push(merged)
+  return next
 }
 
 export async function POST(req: Request) {
@@ -59,6 +78,24 @@ export async function POST(req: Request) {
 
   const origin = new URL(req.url)
   const sourceApiBase = `${origin.protocol}//${origin.host}`
+  let pendingCheckpointWrites = Promise.resolve()
+  let checkpointWriteError: unknown = null
+
+  const queueCheckpointWrite = (write: () => Promise<unknown>) => {
+    pendingCheckpointWrites = pendingCheckpointWrites.then(async () => {
+      try {
+        await write()
+      } catch (error) {
+        checkpointWriteError ??= error
+        console.error("[POST /api/agent/jobs] checkpoint write failed", error)
+      }
+    })
+  }
+
+  const flushCheckpointWrites = async () => {
+    await pendingCheckpointWrites
+    if (checkpointWriteError) throw checkpointWriteError
+  }
 
   try {
     await markAgentJobRunning(job.id)
@@ -79,7 +116,8 @@ export async function POST(req: Request) {
         onPeerReviewCheckpoint: (patch) => {
           peerReviewCheckpoint = mergePeerReviewCheckpoint(peerReviewCheckpoint, patch)
           jobCheckpoint = { ...jobCheckpoint, ...peerReviewCheckpointToJobPatch(peerReviewCheckpoint) }
-          void updateAgentJobPeerReviewCheckpoint(job.id, jobCheckpoint, patch)
+          const snapshot = jobCheckpoint
+          queueCheckpointWrite(() => updateAgentJobPeerReviewCheckpoint(job.id, snapshot, patch))
         },
         chatHistory: body.chatHistory,
         inference: body.inference,
@@ -92,15 +130,17 @@ export async function POST(req: Request) {
       {
         onWorkflowPlanned: (nodes) => {
           jobCheckpoint = { ...jobCheckpoint, phase: "planning", nodes }
-          void updateAgentJobCheckpoint(job.id, jobCheckpoint)
+          const snapshot = jobCheckpoint
+          queueCheckpointWrite(() => updateAgentJobCheckpoint(job.id, snapshot))
         },
         onNodePatch: (id, patch) => {
           jobCheckpoint = {
             ...jobCheckpoint,
             phase: "running",
-            nodes: [{ id, patch }],
+            nodes: mergeNodePatch(jobCheckpoint.nodes, id, patch),
           }
-          void updateAgentJobCheckpoint(job.id, jobCheckpoint)
+          const snapshot = jobCheckpoint
+          queueCheckpointWrite(() => updateAgentJobCheckpoint(job.id, snapshot))
         },
         onInterventionPending: (event) => {
           jobCheckpoint = {
@@ -113,17 +153,21 @@ export async function POST(req: Request) {
               at: Date.now(),
             },
           } as AgentJobCheckpoint & { humanInterventionPending?: unknown }
-          void updateAgentJobCheckpoint(job.id, jobCheckpoint)
+          const snapshot = jobCheckpoint
+          queueCheckpointWrite(() => updateAgentJobCheckpoint(job.id, snapshot))
         },
         onWorkflowTopologyPruned: (nodes) => {
           jobCheckpoint = { ...jobCheckpoint, phase: "running", nodes }
-          void updateAgentJobWorkflowTopology(job.id, nodes, jobCheckpoint)
+          const snapshot = jobCheckpoint
+          queueCheckpointWrite(() => updateAgentJobWorkflowTopology(job.id, nodes, snapshot))
         },
       }
     )
+    await flushCheckpointWrites()
     const done = await completeAgentJob(job.id, result)
     return jsonOk(done)
   } catch (e) {
+    await pendingCheckpointWrites
     const failed = await failAgentJob(job.id, e, { phase: "error" })
     console.error("[POST /api/agent/jobs]", e)
     return jsonOk(failed, { status: 500 })

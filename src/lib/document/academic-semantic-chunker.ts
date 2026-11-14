@@ -144,14 +144,24 @@ export function detectSectionTitle(line: string): string | null {
 function buildLinePageMap(blocks: LayoutTextBlock[]): Map<string, number> {
   const map = new Map<string, number>()
   for (const b of blocks) {
-    const key = b.text.trim()
+    const key = normalizePageMatchText(b.text)
     if (key.length >= 4 && !map.has(key)) map.set(key, b.page)
   }
   return map
 }
 
+function normalizePageMatchText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/\f/g, " ")
+    .replace(/[\u0000-\u0008\u000B\u000E-\u001F\u007F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleLowerCase("en-US")
+}
+
 function inferPageForText(text: string, linePageMap: Map<string, number>): number | undefined {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const lines = text.split(/\r?\n/).map(normalizePageMatchText).filter(Boolean)
   for (const line of lines) {
     if (line.length < 4) continue
     const direct = linePageMap.get(line)

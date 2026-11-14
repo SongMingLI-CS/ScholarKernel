@@ -57,4 +57,14 @@ describe("semantic chunk page metadata", () => {
     const results = chunks.find((c) => c.metadata.section === "Results")
     expect(results?.metadata.page).toBe(3)
   })
+
+  it("preserves the source page when parser cleanup removes control characters from a block", () => {
+    const source = "Attention mechanisms are applied to sequence modeling on this page."
+    const cleaned = "Attention mechanisms are applied to sequence modeling on this page."
+    const blocks: LayoutTextBlock[] = [{ text: source.replace("Attention", "Atten\u0002tion"), x: 60, y: 700, page: 2 }]
+
+    const chunks = semanticChunkAcademicText({ text: `# Abstract\n${cleaned}`, blocks, pageGeometries: THREE_PAGES })
+
+    expect(chunks[0]?.metadata.page).toBe(2)
+  })
 })

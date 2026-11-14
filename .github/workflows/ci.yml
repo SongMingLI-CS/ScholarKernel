@@ -42,8 +42,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Sync database schema
-        run: npx prisma db push
+      - name: Apply committed PostgreSQL migrations
+        run: npx prisma migrate deploy
 
       - name: Unit tests
         run: npm test
@@ -53,3 +53,5 @@ jobs:
 
       - name: Production build
         run: npm run build
+        env:
+          AUTH_PASSWORD: ci-only-build-password

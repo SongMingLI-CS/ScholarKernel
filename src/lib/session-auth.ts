@@ -26,6 +26,13 @@ export function isAuthEnabled(): boolean {
   return Boolean(readAuthPassword())
 }
 
+/** Prevent production instances from exposing the shared anonymous tenant. */
+export function assertAuthPasswordForProduction() {
+  if (process.env.NODE_ENV === "production" && !readAuthPassword()) {
+    throw new Error("Missing AUTH_PASSWORD: production requires authentication")
+  }
+}
+
 function assertSessionSecretConfigured() {
   if (!readSessionSecret()) {
     throw new Error("Missing AUTH_SESSION_SECRET (or ENCRYPTION_SECRET) for session signing")

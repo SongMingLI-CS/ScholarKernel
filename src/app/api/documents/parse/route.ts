@@ -1,10 +1,12 @@
-import { jsonError, jsonOk } from "@/lib/api-utils"
+import { jsonError, jsonOk, readBoundedBytesDetailed } from "@/lib/api-utils"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { parseLayoutAwareDocument } from "@/lib/document/layout-aware-parser"
 
 export const runtime = "nodejs"
 
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+const MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+const MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES
 
 export async function POST(req: Request) {
   try {
@@ -15,12 +17,16 @@ export async function POST(req: Request) {
 
     // 先看声明体积再解析：req.formData() 会把整个 body 读进内存，
     // 放在它之后比对 file.size 无法阻止超大请求占用内存。
-    const declared = Number(req.headers.get("content-length") ?? "")
-    if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
+    const boundedBody = await readBoundedBytesDetailed(req, MAX_UPLOAD_REQUEST_BYTES)
+    if (!boundedBody.ok) {
       return jsonError("FileTooLarge", 413)
     }
 
-    const form = await req.formData()
+    // formData() fully buffers multipart input; readBoundedBytesDetailed has
+    // already enforced the same cap for both Content-Length and chunked bodies.
+    const multipartBody = new ArrayBuffer(boundedBody.bytes.byteLength)
+    new Uint8Array(multipartBody).set(boundedBody.bytes)
+    const form = await new Response(multipartBody, { headers: req.headers }).formData()
     const file = form.get("file")
     if (!(file instanceof Blob)) {
       return jsonError("MissingFile", 400)

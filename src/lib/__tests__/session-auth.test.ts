@@ -20,6 +20,22 @@ describe("session-auth", () => {
     expect(mod.isAuthEnabled()).toBe(false)
   })
 
+  it("requires an auth password in production", async () => {
+    process.env.NODE_ENV = "production"
+    delete process.env.AUTH_PASSWORD
+    const mod = await import("@/lib/session-auth")
+
+    expect(() => mod.assertAuthPasswordForProduction()).toThrow(/AUTH_PASSWORD/)
+  })
+
+  it("allows production startup when an auth password is configured", async () => {
+    process.env.NODE_ENV = "production"
+    process.env.AUTH_PASSWORD = "production-password"
+    const mod = await import("@/lib/session-auth")
+
+    expect(() => mod.assertAuthPasswordForProduction()).not.toThrow()
+  })
+
   it("creates and verifies session token", async () => {
     const mod = await import("@/lib/session-auth")
     const token = mod.createSessionToken("primary_user")

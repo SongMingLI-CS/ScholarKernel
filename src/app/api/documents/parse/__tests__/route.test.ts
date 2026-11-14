@@ -34,7 +34,7 @@ describe("/api/documents/parse upload guard", () => {
   it("rejects an oversize body from Content-Length without reading the stream", async () => {
     let pulls = 0
     let sent = 0
-    const total = MAX_UPLOAD_BYTES + 1024
+    const total = MAX_UPLOAD_BYTES + 128 * 1024
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
         pulls += 1
@@ -52,7 +52,7 @@ describe("/api/documents/parse upload guard", () => {
       method: "POST",
       headers: {
         "content-type": "multipart/form-data; boundary=----sk-test-boundary",
-        "content-length": String(MAX_UPLOAD_BYTES + 1),
+        "content-length": String(MAX_UPLOAD_BYTES + 64 * 1024 + 1),
       },
       body: stream,
       duplex: "half",
@@ -65,6 +65,22 @@ describe("/api/documents/parse upload guard", () => {
     // 请求体没有被整体消费：最多一次预取（undici 建流时的首个 pull），远小于声明体积
     expect(pulls).toBeLessThanOrEqual(1)
     expect(sent).toBeLessThan(total)
+  })
+
+  it("rejects an oversized streamed multipart body when Content-Length is absent", async () => {
+    const content = "x".repeat(MAX_UPLOAD_BYTES + 128 * 1024)
+    const { body, boundary } = multipartBody("large.txt", content, "text/plain")
+    const req = new Request("http://localhost/api/documents/parse", {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body,
+    })
+
+    expect(req.headers.get("content-length")).toBeNull()
+    const res = await POST(req)
+
+    expect(res.status).toBe(413)
+    expect(await res.json()).toEqual({ error: "FileTooLarge" })
   })
 
   it("rejects a request without a file part", async () => {
@@ -117,7 +133,7 @@ describe("/api/documents/parse upload guard", () => {
     vi.mocked(resolveUserIdFromRequest).mockResolvedValueOnce(null)
     const req = new Request("http://localhost/api/documents/parse", {
       method: "POST",
-      headers: { "content-length": String(MAX_UPLOAD_BYTES + 1), "content-type": "text/plain" },
+      headers: { "content-length": String(MAX_UPLOAD_BYTES + 64 * 1024 + 1), "content-type": "text/plain" },
       body: "x",
     })
 

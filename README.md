@@ -48,13 +48,13 @@ Agent 挂机闭环见 [AGENTS.md](./AGENTS.md) 与 [.cursor/rules/](.cursor/rule
 | `DATABASE_ENCRYPTION_KEY` | 否 | 与 `ENCRYPTION_SECRET` 二选一（优先读 `ENCRYPTION_SECRET`） |
 | `PROXY_ACCESS_TOKEN` | 公开部署必填 | `/api/proxy/*` 鉴权；客户端经 `Authorization: Bearer` 或 sessionStorage `sk:proxy-access-token` 携带 |
 | `PROXY_RATE_LIMIT_PER_MIN` | 否 | 每 IP 每分钟 proxy 请求上限，默认 60 |
-| `AUTH_PASSWORD` | 公开部署建议 | 设置后需登录；API 与 Proxy 接受 session cookie |
+| `AUTH_PASSWORD` | **生产必填** | 设置后需登录；生产启动时缺失会失败 |
 | `AUTH_SESSION_SECRET` | Auth 启用时必填 | 会话签名密钥；未设时回退 `ENCRYPTION_SECRET` |
 | `AUTH_USER_ID` | 否 | 登录用户的 DB userId，默认 `primary_user` |
 
 生成生产密钥示例：`openssl rand -base64 32`
 
-**生产启动**：`NODE_ENV=production` 时若未配置 `ENCRYPTION_SECRET`（或 `DATABASE_ENCRYPTION_KEY`），应用将在启动阶段失败，避免用默认密钥加密用户 API Key。
+**生产启动**：`NODE_ENV=production` 时必须配置 `AUTH_PASSWORD` 和 `ENCRYPTION_SECRET`（或 `DATABASE_ENCRYPTION_KEY`）；任一缺失都会在启动阶段失败，避免开放匿名默认租户或使用默认密钥加密用户 API Key。
 
 **公开部署 Proxy**：生产环境必须设置 `PROXY_ACCESS_TOKEN`；浏览器请求 `/api/proxy/*` 时需携带相同 token（Bearer 或 `X-ScholarKernel-Proxy-Token`）。开发环境未设置 token 时 proxy 开放以便本地调试。
 
@@ -69,6 +69,16 @@ Agent 挂机闭环见 [AGENTS.md](./AGENTS.md) 与 [.cursor/rules/](.cursor/rule
 | `/api/proxy` | 转发流量 | 不持久化请求体；生产需鉴权 |
 
 勿将 `.env` / `.env.local` 提交到 Git。
+
+## Offline PDF retrieval demo
+
+With dependencies installed, run a real text-based paper PDF through the existing parser and a temporary in-memory BM25 index:
+
+```powershell
+npm run demo:pdf -- .\paper.pdf "attention mechanism"
+```
+
+The output lists ranked excerpts with parsed source page numbers. It is extractive retrieval output; it does not call an LLM or claim Dense Retrieval/RRF results. Scanned PDFs or unsupported font encodings need OCR or a configured external layout parser.
 
 ## 技术栈
 

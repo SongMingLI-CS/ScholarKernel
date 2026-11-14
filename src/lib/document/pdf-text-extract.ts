@@ -221,6 +221,24 @@ function decodePdfHex(hex: string): string {
 export function extractPdfPageGeometries(buffer: Buffer): PageGeometry[] {
   const raw = buffer.toString("latin1")
   const geometries: PageGeometry[] = []
+  const spans = collectPdfObjectSpans(raw)
+  const pages = collectPageSpansInDisplayOrder(spans)
+
+  if (pages.length > 0) {
+    pages.forEach((span, index) => {
+      const mediaBox = span.body.match(/\/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/)
+      if (!mediaBox) return
+      const x0 = parseFloat(mediaBox[1]!)
+      const y0 = parseFloat(mediaBox[2]!)
+      const x1 = parseFloat(mediaBox[3]!)
+      const y1 = parseFloat(mediaBox[4]!)
+      if ([x0, y0, x1, y1].some((value) => Number.isNaN(value))) return
+      geometries.push({ page: index + 1, width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) })
+    })
+    return geometries
+  }
+
+  // Malformed or partial PDFs may not expose page objects; retain the old best-effort scan.
   const mediaRe = /\/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]/g
   let page = 0
   let m: RegExpExecArray | null
@@ -262,6 +280,34 @@ function collectPdfObjectSpans(raw: string): PdfObjectSpan[] {
   return spans
 }
 
+function collectPageSpansInDisplayOrder(spans: PdfObjectSpan[]): PdfObjectSpan[] {
+  const byObject = new Map(spans.map((span) => [span.objNum, span]))
+  const catalog = spans.find((span) => /\/Type\s*\/Catalog\b/.test(span.body))
+  const pagesRoot = catalog?.body.match(/\/Pages\s+(\d+)\s+\d+\s+R/)
+  const visited = new Set<number>()
+  const pages: PdfObjectSpan[] = []
+
+  const visit = (objectNumber: number) => {
+    if (visited.has(objectNumber)) return
+    visited.add(objectNumber)
+    const span = byObject.get(objectNumber)
+    if (!span) return
+
+    if (/\/Type\s*\/Page(?![sS])/.test(span.body)) {
+      pages.push(span)
+      return
+    }
+
+    if (!/\/Type\s*\/Pages\b/.test(span.body)) return
+    const kids = span.body.match(/\/Kids\s*\[([^\]]*)\]/)
+    if (!kids) return
+    for (const ref of kids[1]!.matchAll(/(\d+)\s+\d+\s+R/g)) visit(Number(ref[1]))
+  }
+
+  if (pagesRoot?.[1]) visit(Number(pagesRoot[1]))
+  return pages.length ? pages : spans.filter((span) => /\/Type\s*\/Page(?![sS])/.test(span.body))
+}
+
 /**
  * 建立「内容流对象号 → 页码」的映射。
  *
@@ -272,17 +318,14 @@ function collectPdfObjectSpans(raw: string): PdfObjectSpan[] {
  */
 function buildContentPageMap(spans: PdfObjectSpan[]): Map<number, number> {
   const map = new Map<number, number>()
-  let pageIndex = 0
-  for (const span of spans) {
-    // /Type /Pages 是页树节点，不是页本身
-    if (!/\/Type\s*\/Page(?![sS])/.test(span.body)) continue
-    pageIndex += 1
+  const pages = collectPageSpansInDisplayOrder(spans)
+  pages.forEach((span, index) => {
+    const pageIndex = index + 1
     const contents = span.body.match(/\/Contents\s*(\[[^\]]*\]|\d+\s+\d+\s+R)/)
-    if (!contents) continue
-    for (const ref of contents[1]!.matchAll(/(\d+)\s+\d+\s+R/g)) {
+    for (const ref of contents?.[1]?.matchAll(/(\d+)\s+\d+\s+R/g) ?? []) {
       map.set(Number(ref[1]), pageIndex)
     }
-  }
+  })
   return map
 }
 
