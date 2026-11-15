@@ -12,9 +12,11 @@ const mockState = vi.hoisted(() => ({
   failAgentJob: vi.fn(),
   runAgentOnServer: vi.fn(),
   assertQuotaAvailable: vi.fn(),
+  findOwnedConversation: vi.fn(),
 }))
 
 vi.mock("@/lib/auth-user", () => ({ resolveUserIdFromRequest: vi.fn(async () => "user-alice") }))
+vi.mock("@/lib/conversation-access", () => ({ findOwnedConversation: mockState.findOwnedConversation }))
 vi.mock("@/lib/agent-jobs", () => mockState)
 vi.mock("@/lib/agent-server-run", () => ({ runAgentOnServer: mockState.runAgentOnServer }))
 vi.mock("@/lib/billing/quota-gate", () => ({
@@ -30,8 +32,8 @@ const runMock = vi.mocked(runAgentOnServer)
 
 function plannedNodes(): WorkflowNode[] {
   return [
-    { id: "node-a", type: "reasoning", title: "A", status: "pending", input: {}, logs: [], metadata: {} },
-    { id: "node-b", type: "reasoning", title: "B", status: "pending", input: {}, logs: [], metadata: {} },
+    { id: "node-a", type: "reasoning", provider: "cloud", title: "A", status: "pending", input: {}, logs: [], metadata: {} },
+    { id: "node-b", type: "reasoning", provider: "cloud", title: "B", status: "pending", input: {}, logs: [], metadata: {} },
   ]
 }
 
@@ -64,6 +66,7 @@ describe("POST /api/agent/jobs checkpoint persistence", () => {
     mockState.completeAgentJob.mockImplementation(async (_id, result) => ({ status: "done", result }))
     mockState.failAgentJob.mockResolvedValue({ status: "error" })
     mockState.assertQuotaAvailable.mockResolvedValue(undefined)
+    mockState.findOwnedConversation.mockResolvedValue({ id: "conv-a" })
     runMock.mockImplementation(async (_input, hooks) => {
       wireRun(hooks)
       return { final: "done", nodes: plannedNodes(), sources: [] }
@@ -84,6 +87,38 @@ describe("POST /api/agent/jobs checkpoint persistence", () => {
       ["node-b", "running"],
     ])
     expect(last[0]?.output).toEqual({ text: "first completed" })
+  })
+
+  it("rejects a conversation the caller does not own before creating a durable job", async () => {
+    mockState.findOwnedConversation.mockResolvedValueOnce(null)
+    const req = new Request("http://localhost/api/agent/jobs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        userInput: "Review a paper",
+        provider: { providerId: "openai", model: "gpt-test" },
+        conversationId: "conv-other-user",
+      }),
+    })
+
+    expect((await POST(req)).status).toBe(404)
+    expect(mockState.createAgentJob).not.toHaveBeenCalled()
+  })
+
+  it("persists the owned conversation ID and passes it into Agent execution", async () => {
+    const req = new Request("http://localhost/api/agent/jobs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        userInput: "Review my uploaded paper",
+        provider: { providerId: "openai", model: "gpt-test" },
+        conversationId: "conv-a",
+      }),
+    })
+
+    expect((await POST(req)).status).toBe(200)
+    expect(mockState.createAgentJob).toHaveBeenCalledWith("user-alice", expect.objectContaining({ conversationId: "conv-a" }))
+    expect(runMock).toHaveBeenCalledWith(expect.objectContaining({ conversationId: "conv-a" }), expect.any(Object))
   })
 
   it("waits for queued checkpoint writes before marking the job done", async () => {

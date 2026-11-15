@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PATCH } from "../route"
 
-const { findFirst, update } = vi.hoisted(() => ({
+const { findFirst, update, createMany, deleteMany, transaction } = vi.hoisted(() => ({
   findFirst: vi.fn(),
   update: vi.fn(),
+  createMany: vi.fn(),
+  deleteMany: vi.fn(),
+  transaction: vi.fn(),
 }))
 
 vi.mock("@/lib/auth-user", () => ({
@@ -16,6 +19,8 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     conversation: { findFirst },
     document: { findFirst, update },
+    documentChunk: { createMany, deleteMany },
+    $transaction: transaction,
   },
 }))
 
@@ -27,6 +32,9 @@ describe("PATCH /api/conversations/[id]/documents/[docId]", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(resolveUserIdFromRequest).mockResolvedValue("user-test")
+    transaction.mockImplementation(async (callback) => callback({ document: { update }, documentChunk: { createMany, deleteMany } }))
+    createMany.mockResolvedValue({ count: 1 })
+    deleteMany.mockResolvedValue({ count: 0 })
   })
 
   it("returns 400 for empty patch body", async () => {

@@ -233,7 +233,9 @@ export function canonicalUrlKey(raw: string | undefined): string {
   const search = kept.length ? new URLSearchParams(kept).toString() : ""
   const pathname = url.pathname.replace(/\/+$/, "")
   // 主机名大小写不敏感；协议按 https 归一（学术检索里 http/https 指向同一份文档）
-  return `https://${url.hostname.toLowerCase()}${pathname}${search ? `?${search}` : ""}`
+  const protocol = url.protocol === "http:" || url.protocol === "https:" ? "https:" : url.protocol
+  const authority = `${url.hostname.toLowerCase()}${url.port ? `:${url.port}` : ""}`
+  return `${protocol}//${authority}${pathname}${search ? `?${search}` : ""}`
 }
 
 /** 同一篇文献可能以不同 URL / 大小写标题多次召回：url 或归一化标题任一相同即视为重复。 */
@@ -258,6 +260,44 @@ export type RerankGatewayResult = {
   recallCount: number
   rerankProvider: "cohere" | "bge-http" | "lexical"
   scores?: RerankScore[]
+}
+
+export type LocalRerankResult = {
+  model: string
+  revision: string
+  scores: RerankScore[]
+}
+
+/** Optional local CrossEncoder. It is isolated from the paid remote providers. */
+export async function rerankWithLocalService(query: string, docs: string[]): Promise<LocalRerankResult | null> {
+  const rawEndpoint = safeEnv("LOCAL_RERANK_API_URL")
+  const model = safeEnv("LOCAL_RERANK_MODEL") || "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+  const revision = safeEnv("LOCAL_RERANK_REVISION")
+  if (!rawEndpoint || !revision || !docs.length) return null
+
+  let endpoint: URL
+  try {
+    endpoint = new URL(rawEndpoint)
+  } catch {
+    throw new Error("InvalidLocalRerankEndpoint")
+  }
+  if (!["http:", "https:"].includes(endpoint.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname.toLowerCase()) || endpoint.username || endpoint.password) {
+    throw new Error("LocalRerankEndpointMustUseLoopback")
+  }
+
+  const signal = AbortSignal.timeout(rerankTimeoutMs())
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal,
+    body: JSON.stringify({ model, revision, query, documents: docs }),
+  })
+  if (!response.ok) throw new Error(`LocalRerankHttp${response.status}`)
+  const body = await response.json() as { model?: unknown; revision?: unknown; scores?: unknown }
+  if (body.model !== model || body.revision !== revision) throw new Error("LocalRerankVersionMismatch")
+  const scores = sanitizeRerankScores(body.scores as RerankScore[] | undefined, docs.length)
+  if (!scores) throw new Error("InvalidLocalRerankScores")
+  return { model, revision, scores }
 }
 
 /**

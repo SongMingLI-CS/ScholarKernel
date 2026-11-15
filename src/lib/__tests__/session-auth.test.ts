@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 describe("session-auth", () => {
   const envSnapshot = { ...process.env }
@@ -11,6 +11,7 @@ describe("session-auth", () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     process.env = { ...envSnapshot }
   })
 
@@ -21,7 +22,7 @@ describe("session-auth", () => {
   })
 
   it("requires an auth password in production", async () => {
-    process.env.NODE_ENV = "production"
+    vi.stubEnv("NODE_ENV", "production")
     delete process.env.AUTH_PASSWORD
     const mod = await import("@/lib/session-auth")
 
@@ -29,7 +30,7 @@ describe("session-auth", () => {
   })
 
   it("allows production startup when an auth password is configured", async () => {
-    process.env.NODE_ENV = "production"
+    vi.stubEnv("NODE_ENV", "production")
     process.env.AUTH_PASSWORD = "production-password"
     const mod = await import("@/lib/session-auth")
 

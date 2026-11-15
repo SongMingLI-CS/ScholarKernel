@@ -22,7 +22,7 @@ function buildBody(lines: number): string {
  * 于是任何走纯文本兜底的 PDF 都只产出 page:1，引用定位（SK-05）随之失真。
  */
 describe("semantic chunk page metadata", () => {
-  it("estimates distinct pages from char offset when layout blocks are absent", () => {
+  it("does not invent page numbers from character offsets when layout blocks are absent", () => {
     const body = buildBody(60)
     const text = [
       "# Abstract",
@@ -35,17 +35,14 @@ describe("semantic chunk page metadata", () => {
 
     const chunks = semanticChunkAcademicText({ text, blocks: [], pageGeometries: THREE_PAGES })
     expect(chunks.length).toBe(3)
-    const pages = chunks.map((c) => c.metadata.page)
-    expect(new Set(pages).size).toBeGreaterThan(1)
-    expect(pages[0]).toBe(1)
-    expect(pages[2]).toBeGreaterThan(pages[0]!)
+    expect(chunks.every((chunk) => chunk.metadata.page === undefined)).toBe(true)
   })
 
-  it("keeps page 1 when nothing is known about pagination", () => {
+  it("leaves the page unknown when no pagination evidence is available", () => {
     const chunks = semanticChunkAcademicText({
       text: "# Abstract\nShort body about RAG.\n# Conclusion\nWe conclude RAG works.",
     })
-    expect(chunks.every((c) => c.metadata.page === 1)).toBe(true)
+    expect(chunks.every((c) => c.metadata.page === undefined)).toBe(true)
   })
 
   it("still prefers the page carried by matching layout blocks", () => {

@@ -7,6 +7,7 @@ import { z } from "zod"
 import { normalizeReferenceSections } from "./reference-sections"
 import {
   DEFAULT_ACADEMIC_SEARCH_MAX_RESULTS,
+  fuseAcademicSearchHits,
   mergeAcademicSearchHits,
   mergeAcademicSearchResponses,
   RERANK_FINAL_TOP_K,
@@ -661,6 +662,7 @@ export class AgentExecutor {
           type Exec = NonNullable<typeof academicSearch.execute>
           const toolOpts = {} as Parameters<Exec>[1]
           let out: AcademicSearchResponse | null = null
+          let remoteResultsForUsage: AcademicSearchHit[] = []
           try {
             if (queryList.length <= 1) {
               out = (await exec(
@@ -691,35 +693,58 @@ export class AgentExecutor {
             }
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e)
-            const durationMs = Math.round(performance.now() - nodeStartedAt)
             if (isNetworkishError(e)) {
               this.hooks.onNodeLog?.(
                 n.id,
                 "[Diagnostic] 检测到网络/代理/CORS 类错误：将进入降级模式（基于内部知识提供初步分析，且明确无法获取实时数据）。"
               )
             }
-            this.hooks.onNodePatch?.(n.id, {
-              status: "error",
-              error: msg,
-              metadata: { durationMs, fallback: true, fallbackReason: msg, fallbackKind: "academicSearch" },
-            })
-            results.push({
-              id: n.id,
-              ok: false,
-              summary: `academicSearch 失败（已降级继续）：${msg}`,
-              output: {
-                error_info: {
-                  node_id: n.id,
-                  node_type: n.type,
-                  provider: n.provider,
-                  tool: "academicSearch",
-                  message: msg,
-                  durationMs,
-                  is_networkish: isNetworkishError(e),
-                },
-              },
-            })
-            continue
+            out = {
+              provider: keysNow.serperApiKey ? "serper" : "tavily",
+              query: queryList.join(" | ") || search_query,
+              academicOnly,
+              total: 0,
+              results: [],
+              status: "failed",
+              message: msg,
+            }
+          }
+
+          if (!out) {
+            out = {
+              provider: keysNow.serperApiKey ? "serper" : "tavily",
+              query: queryList.join(" | ") || search_query,
+              academicOnly,
+              total: 0,
+              results: [],
+              status: "failed",
+              message: "academicSearch produced no response",
+            }
+          }
+          remoteResultsForUsage = out.results ?? []
+
+          if (this.deps.retrieveLocalEvidence && this.deps.conversationId) {
+            const localLists = await Promise.all(queryList.map(async (query) => {
+              try {
+                return await this.deps.retrieveLocalEvidence!(query)
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                this.hooks.onNodeLog?.(n.id, `会话本地检索不可用，继续使用外部检索：${message}`)
+                return []
+              }
+            }))
+            const localHits = fuseAcademicSearchHits(localLists, 10)
+            if (localHits.length) {
+              const combined = fuseAcademicSearchHits([out.results ?? [], localHits], 10)
+              this.hooks.onNodeLog?.(n.id, `本地文档检索命中 ${localHits.length} 个片段，并与外部结果进行 RRF 融合。`)
+              out = {
+                ...out,
+                total: combined.length,
+                results: combined,
+                status: "ok",
+                ...(remoteResultsForUsage.length ? {} : { message: "仅本地文档检索返回结果；外部检索无命中。" }),
+              }
+            }
           }
 
           sources = mergeAcademicSearchHits(sources, Array.isArray(out?.results) ? out.results : [])
@@ -755,7 +780,7 @@ export class AgentExecutor {
           }
 
           this.hooks.onNodeLog?.(n.id, `正在分析 ${sources.length} 篇相关论文（本轮新增 ${out.total} 条）…`)
-          const resultChars = (out.results ?? []).reduce(
+          const resultChars = remoteResultsForUsage.reduce(
             (sum, hit) => sum + (hit.title?.length ?? 0) + (hit.snippet?.length ?? 0),
             0
           )

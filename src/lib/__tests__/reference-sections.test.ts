@@ -78,4 +78,16 @@ describe("reference sections", () => {
     expect(result.markdown).toContain("https://numpy.org/doc/")
     expect(result.markdown).toContain("NumPy \\[guide\\]")
   })
+
+  it("prints local PDF page provenance in citations", () => {
+    const result = synthesizeCitationsMarkdown([{
+      source_id: "3",
+      title: "Paper · Methodology",
+      url: "scholarkernel://documents/doc-1/chunks/chunk-2",
+      pageNumber: 7,
+      section: "Methodology",
+    }])
+    expect(result.markdown).toContain("PDF 第 7 页")
+    expect(result.markdown).toContain("Methodology")
+  })
 })

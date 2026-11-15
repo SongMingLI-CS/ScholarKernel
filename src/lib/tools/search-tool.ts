@@ -26,6 +26,18 @@ export type AcademicSearchHit = {
   snippet?: string
   publishedAt?: string
   source?: string
+  /** Local evidence identity and citation data; absent for web results. */
+  sourceKind?: "local_document" | "web"
+  documentId?: string
+  chunkId?: string
+  pageNumber?: number
+  section?: string
+  retrievalScore?: number
+  denseScore?: number
+  rrfScore?: number
+  rerankScore?: number
+  retrieverModel?: string
+  rerankerModel?: string
 }
 
 export type AcademicSearchResponse = {
@@ -510,8 +522,9 @@ export function synthesizeCitationsMarkdown(results: AcademicSearchHit[], title 
     const yearMatch = r.publishedAt?.match(/\b(19|20)\d{2}\b/)
     const year = yearMatch ? ` (${yearMatch[0]})` : r.publishedAt ? ` (${r.publishedAt})` : ""
     const label = r.title.replace(/([\\[\]])/g, "\\$1")
+    const page = r.pageNumber ? `（PDF 第 ${r.pageNumber} 页${r.section ? `，${r.section}` : ""}）` : ""
     const url = /^https?:\/\//i.test(r.url) ? r.url.replace(/\(/g, "%28").replace(/\)/g, "%29") : ""
-    return `- [${sid}] ${url ? `[${label}](${url})` : label}${year}`
+    return `- [${sid}] ${url ? `[${label}](${url})` : label}${year}${page}`
   })
   return {
     count: results.length,

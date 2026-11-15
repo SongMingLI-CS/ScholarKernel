@@ -34,6 +34,8 @@ export type AgentExecutorDeps = {
   localFileTool?: ReturnType<typeof import("@/lib/tools/file-tool").createFileTool>
   activeProvider: ActiveProviderConfig
   userId?: string
+  conversationId?: string
+  retrieveLocalEvidence?: (query: string) => Promise<AcademicSearchHit[]>
   jobId?: string
   /** 异步写入 Token 审计；由 agent-server-run 注入 */
   recordTokenUsage?: (input: RecordTokenUsageInput) => void

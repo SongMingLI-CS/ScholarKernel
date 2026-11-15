@@ -2,6 +2,7 @@ import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
 import type { CreateDocumentBody } from "@/lib/db-types"
 import { prisma } from "@/lib/prisma"
+import { replaceDocumentChunkIndex } from "@/lib/document/document-chunk-index"
 
 type RouteCtx = { params: Promise<{ id: string }> }
 
@@ -22,17 +23,21 @@ export async function POST(req: Request, ctx: RouteCtx) {
     const title = typeof body?.title === "string" ? body.title.trim() || "未命名文档" : "未命名文档"
     const content = typeof body?.content === "string" ? body.content : ""
 
-    const document = await prisma.document.create({
-      data: { conversationId, title, content },
-      select: {
-        id: true,
-        conversationId: true,
-        title: true,
-        content: true,
-        version: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+    const document = await prisma.$transaction(async (tx) => {
+      const created = await tx.document.create({
+        data: { conversationId, title, content },
+        select: {
+          id: true,
+          conversationId: true,
+          title: true,
+          content: true,
+          version: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      })
+      await replaceDocumentChunkIndex(tx, created.id, content, body?.chunks)
+      return created
     })
 
     return jsonOk(

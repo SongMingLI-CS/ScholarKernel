@@ -8,6 +8,7 @@ import {
   isBroadTopicQuery,
   isSurveyOrProgressTopic,
   mergeAcademicSearchHits,
+  fuseAcademicSearchHits,
   mergeAcademicSearchResponses,
   RERANK_FINAL_TOP_K,
   resolveResearchQueryList,
@@ -17,6 +18,30 @@ import {
 import type { AcademicSearchHit, AcademicSearchResponse } from "@/lib/tools/search-tool"
 
 describe("academic-search-strategy", () => {
+  it("fuses lexical and dense ranks with reciprocal rank fusion and keeps local source metadata", () => {
+    const lexical: AcademicSearchHit[] = [
+      { source_id: "", title: "Lexical first", url: "scholarkernel://documents/d1/chunks/c1", snippet: "page 2", pageNumber: 2, documentId: "d1", chunkId: "c1" },
+      { source_id: "", title: "Lexical second", url: "scholarkernel://documents/d1/chunks/c2", documentId: "d1", chunkId: "c2" },
+    ]
+    const dense: AcademicSearchHit[] = [
+      { source_id: "", title: "Dense first", url: "scholarkernel://documents/d1/chunks/c2", documentId: "d1", chunkId: "c2" },
+      { source_id: "", title: "Dense second", url: "scholarkernel://documents/d1/chunks/c1", snippet: "page 2", pageNumber: 2, documentId: "d1", chunkId: "c1" },
+    ]
+
+    const fused = fuseAcademicSearchHits([lexical, dense], 2)
+
+    expect(fused.map((hit) => hit.chunkId)).toEqual(["c1", "c2"])
+    expect(fused[0]).toMatchObject({ pageNumber: 2, documentId: "d1", chunkId: "c1" })
+  })
+
+  it("does not merge different local-document chunk URIs", () => {
+    const hits: AcademicSearchHit[] = [
+      { source_id: "", title: "A", url: "scholarkernel://documents/d1/chunks/a" },
+      { source_id: "", title: "B", url: "scholarkernel://documents/d2/chunks/b" },
+    ]
+
+    expect(fuseAcademicSearchHits([hits], 5)).toHaveLength(2)
+  })
   it("exports two-stage retrieval constants", () => {
     expect(RETRIEVAL_RECALL_TOP_K).toBeGreaterThanOrEqual(25)
     expect(RETRIEVAL_RECALL_TOP_K).toBeLessThanOrEqual(30)
@@ -73,6 +98,18 @@ describe("academic-search-strategy", () => {
     }
   })
 
+  it("exposes physical page numbers for local-document evidence", () => {
+    const [line] = formatResearchHitLines([{
+      source_id: "1",
+      title: "Paper · Methodology",
+      url: "scholarkernel://documents/doc-1/chunks/chunk-2",
+      pageNumber: 7,
+      section: "Methodology",
+    }])
+    expect(line).toContain("PDF 第 7 页")
+    expect(line).toContain("Methodology")
+  })
+
   it("serializeResearchOutputForReasoning retains all references", () => {
     const output = {
       provider: "tavily",
@@ -87,6 +124,13 @@ describe("academic-search-strategy", () => {
     expect(ser.references).toHaveLength(2)
     expect(ser.references[0]?.url).toBe("https://a")
     expect(ser.references[0]?.snippet_preview?.endsWith("…")).toBe(true)
+  })
+
+  it("preserves local PDF page provenance in serialized research references", () => {
+    const output = serializeResearchOutputForReasoning({
+      results: [{ source_id: "1", title: "Paper · Methodology", url: "scholarkernel://documents/doc/chunks/chunk", pageNumber: 7, section: "Methodology" }],
+    })
+    expect(output.references[0]).toMatchObject({ pageNumber: 7, section: "Methodology" })
   })
 
   it("resolveResearchQueryList prefers planner search_queries", () => {

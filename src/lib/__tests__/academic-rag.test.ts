@@ -115,6 +115,21 @@ describe("academic-rag pipeline", () => {
     expect(detectSectionTitle("References")).toBe("References")
   })
 
+  it("starts a figure section after references instead of mislabeling appended figures as references", () => {
+    const figureCaption = "Figure 3: An example of the attention mechanism following long-distance dependencies."
+    const chunks = semanticChunkAcademicText({
+      text: `References\n[1] A prior paper, 2019.\n\nAttention Visualizations\n${figureCaption}`,
+      blocks: [
+        { text: "[1] A prior paper, 2019.", x: 20, y: 20, page: 10 },
+        { text: figureCaption, x: 20, y: 20, page: 13 },
+      ],
+    })
+    const figure = chunks.find((chunk) => chunk.text.includes("Figure 3"))
+
+    expect(detectSectionTitle("Attention Visualizations")).toBe("Figures")
+    expect(figure?.metadata).toMatchObject({ section: "Figures", page: 13 })
+  })
+
   it("formatAcademicChunksForContext emits section-tagged RAG blocks", () => {
     const chunks = semanticChunkAcademicText({
       text: "1. Introduction\n\nWe study RAG.\n\n2. Methodology\n\nOur parser uses layout cues.",

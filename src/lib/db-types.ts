@@ -66,11 +66,13 @@ export type ScholarDocument = {
 export type CreateDocumentBody = {
   title?: string
   content?: string
+  chunks?: unknown
 }
 
 export type PatchDocumentBody = {
   title?: string
   content?: string
+  chunks?: unknown
 }
 
 function parseMessageMetadata(raw: unknown): MessageMetadata {

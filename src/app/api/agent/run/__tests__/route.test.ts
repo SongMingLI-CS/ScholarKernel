@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { POST } from "../route"
 
-const { runAgentOnServer } = vi.hoisted(() => ({
+const { runAgentOnServer, findOwnedConversation } = vi.hoisted(() => ({
   runAgentOnServer: vi.fn(),
+  findOwnedConversation: vi.fn(),
 }))
 
 vi.mock("@/lib/auth-user", () => ({
@@ -13,6 +14,7 @@ vi.mock("@/lib/auth-user", () => ({
 vi.mock("@/lib/agent-server-run", () => ({
   runAgentOnServer,
 }))
+vi.mock("@/lib/conversation-access", () => ({ findOwnedConversation }))
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -34,6 +36,7 @@ describe("POST /api/agent/run", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(resolveUserIdFromRequest).mockResolvedValue("user-test")
+    findOwnedConversation.mockResolvedValue({ id: "conv-test" })
   })
 
   it("returns 401 when unauthenticated", async () => {
@@ -74,5 +77,37 @@ describe("POST /api/agent/run", () => {
     expect(res.status).toBe(200)
     const json = (await res.json()) as { final: string }
     expect(json.final).toBe("done")
+  })
+
+  it("rejects an unowned conversation before running the agent", async () => {
+    findOwnedConversation.mockResolvedValueOnce(null)
+    const response = await POST(new Request("http://localhost/api/agent/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        userInput: "search my paper",
+        provider: { providerId: "ollama", model: "llama3.1" },
+        conversationId: "conv-other-user",
+      }),
+    }))
+
+    expect(response.status).toBe(404)
+    expect(runAgentOnServer).not.toHaveBeenCalled()
+  })
+
+  it("passes an owned conversation into Agent execution", async () => {
+    runAgentOnServer.mockResolvedValueOnce({ final: "done", nodes: [], sources: [] })
+    const response = await POST(new Request("http://localhost/api/agent/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        userInput: "search the current paper",
+        provider: { providerId: "ollama", model: "llama3.1" },
+        conversationId: "conv-test",
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(runAgentOnServer).toHaveBeenCalledWith(expect.objectContaining({ conversationId: "conv-test" }))
   })
 })

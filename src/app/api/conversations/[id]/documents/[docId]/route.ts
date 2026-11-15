@@ -2,6 +2,7 @@ import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
 import type { PatchDocumentBody } from "@/lib/db-types"
 import { prisma } from "@/lib/prisma"
+import { replaceDocumentChunkIndex } from "@/lib/document/document-chunk-index"
 
 type RouteCtx = { params: Promise<{ id: string; docId: string }> }
 
@@ -38,21 +39,25 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
     const nextVersion =
       body.content !== undefined ? existing.version + 1 : existing.version
 
-    const document = await prisma.document.update({
-      where: { id: docId },
-      data: {
-        ...(body.title !== undefined ? { title: body.title.trim() || "未命名文档" } : {}),
-        ...(body.content !== undefined ? { content: body.content, version: nextVersion } : {}),
-      },
-      select: {
-        id: true,
-        conversationId: true,
-        title: true,
-        content: true,
-        version: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+    const document = await prisma.$transaction(async (tx) => {
+      const updated = await tx.document.update({
+        where: { id: docId },
+        data: {
+          ...(body.title !== undefined ? { title: body.title.trim() || "未命名文档" } : {}),
+          ...(body.content !== undefined ? { content: body.content, version: nextVersion } : {}),
+        },
+        select: {
+          id: true,
+          conversationId: true,
+          title: true,
+          content: true,
+          version: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      })
+      if (body.content !== undefined) await replaceDocumentChunkIndex(tx, docId, body.content, body.chunks)
+      return updated
     })
 
     return jsonOk({

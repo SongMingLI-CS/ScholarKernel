@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { POST } from "../route"
 
-const { findFirst, create } = vi.hoisted(() => ({
+const { findFirst, create, createMany, deleteMany, transaction } = vi.hoisted(() => ({
   findFirst: vi.fn(),
   create: vi.fn(),
+  createMany: vi.fn(),
+  deleteMany: vi.fn(),
+  transaction: vi.fn(),
 }))
 
 vi.mock("@/lib/auth-user", () => ({
@@ -16,6 +19,8 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     conversation: { findFirst },
     document: { create },
+    documentChunk: { createMany, deleteMany },
+    $transaction: transaction,
   },
 }))
 
@@ -27,6 +32,9 @@ describe("POST /api/conversations/[id]/documents", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(resolveUserIdFromRequest).mockResolvedValue("user-test")
+    transaction.mockImplementation(async (callback) => callback({ document: { create }, documentChunk: { createMany, deleteMany } }))
+    createMany.mockResolvedValue({ count: 1 })
+    deleteMany.mockResolvedValue({ count: 0 })
   })
 
   it("returns 401 when unauthenticated", async () => {
@@ -72,5 +80,7 @@ describe("POST /api/conversations/[id]/documents", () => {
     const body = (await res.json()) as { id: string; title: string }
     expect(body.id).toBe("doc-1")
     expect(body.title).toBe("综述")
+    expect(deleteMany).toHaveBeenCalledWith(expect.objectContaining({ where: { documentId: "doc-1", id: { notIn: expect.any(Array) } } }))
+    expect(createMany).toHaveBeenCalled()
   })
 })

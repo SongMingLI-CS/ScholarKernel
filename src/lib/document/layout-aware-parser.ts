@@ -6,7 +6,7 @@ import {
 import { applyColumnReorder, type LayoutTextBlock, type PageGeometry } from "@/lib/document/column-reorder"
 import { normalizeAcademicFormulas } from "@/lib/document/formula-normalizer"
 import { extractDocxFromBuffer } from "@/lib/document/docx-text-extract"
-import { extractPdfFromBuffer } from "@/lib/document/pdf-text-extract"
+import { extractPdfFromBuffer, PdfParseError } from "@/lib/document/pdf-text-extract"
 
 export type LayoutParseFormat = "pdf" | "docx" | "text" | "unknown"
 
@@ -218,11 +218,16 @@ export async function parseLayoutAwareDocument(input: {
   let pageGeometries: PageGeometry[] = []
 
   if (format === "pdf") {
-    const pdf = extractPdfFromBuffer(input.buffer)
-    rawText = pdf.text
-    blocks = pdf.blocks
-    pageGeometries = pdf.pageGeometries
-    if (!rawText.trim()) warnings.push("PdfExtractEmpty")
+    try {
+      const pdf = await extractPdfFromBuffer(input.buffer)
+      rawText = pdf.text
+      blocks = pdf.blocks
+      pageGeometries = pdf.pageGeometries
+    } catch (error) {
+      if (error instanceof PdfParseError && error.code === "PDF_TOO_LARGE") throw error
+      const code = error instanceof PdfParseError ? error.code : "PDF_UNSUPPORTED"
+      warnings.push(`PdfParseFailed:${code}`)
+    }
   } else if (format === "docx") {
     try {
       rawText = extractDocxFromBuffer(input.buffer)

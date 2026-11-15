@@ -70,6 +70,7 @@ model Conversation {
   updatedAt DateTime   @updatedAt
   messages  Message[]
   documents Document[]
+  agentJobs AgentJob[]
 
   @@index([userId, isPinned, updatedAt])
 }
@@ -83,8 +84,27 @@ model Document {
   version        Int          @default(1)
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
+  chunks         DocumentChunk[]
 
   @@index([conversationId, updatedAt])
+}
+
+model DocumentChunk {
+  id                String   @id
+  documentId        String
+  document          Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunkIndex        Int
+  section           String
+  pageNumber        Int?
+  content           String   @db.Text
+  contentHash       String
+  parserVersion     String
+  embedding         Json?
+  embeddingModel    String?
+  embeddingRevision String?
+  createdAt         DateTime @default(now())
+
+  @@unique([documentId, chunkIndex])
 }
 
 model Message {
@@ -118,6 +138,8 @@ model AgentJob {
   id           String         @id @default(cuid())
   userId       String?
   user         User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversationId String?
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
   status       AgentJobStatus @default(pending)
   input        String
   provider     Json?
@@ -131,6 +153,7 @@ model AgentJob {
   updatedAt    DateTime       @updatedAt
 
   @@index([userId, status, updatedAt])
+  @@index([conversationId, updatedAt])
 }
 
 // --- Billing models ---

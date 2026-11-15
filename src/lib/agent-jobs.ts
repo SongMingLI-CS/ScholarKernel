@@ -30,6 +30,7 @@ export type AgentJobProvider = ActiveProviderConfig
 export type AgentJobCreateInput = {
   userInput: string
   provider: AgentJobProvider
+  conversationId?: string
 }
 
 export type AgentJobFailInput = {
@@ -42,6 +43,7 @@ export async function createAgentJob(userId: string, input: AgentJobCreateInput)
   return prisma.agentJob.create({
     data: {
       userId,
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       status: "pending",
       input: input.userInput,
       provider: input.provider,

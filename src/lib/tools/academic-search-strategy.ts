@@ -3,6 +3,7 @@ import {
   RERANK_FINAL_TOP_K,
   RETRIEVAL_RECALL_TOP_K,
 } from "@/lib/document/rerank-gateway"
+import { canonicalUrlKey } from "@/lib/document/rerank-gateway"
 import { truncateUtf16 } from "@/lib/text-truncate"
 
 /** 第一阶段宽召回 TopK（Tavily advanced） */
@@ -141,10 +142,11 @@ export function formatResearchHitLines(
 ): string[] {
   return results.map((r, i) => {
     const sid = r.source_id?.trim() ? r.source_id.trim() : String(i + 1)
+    const page = r.pageNumber ? `\n   来源页码: PDF 第 ${r.pageNumber} 页${r.section ? ` · ${r.section}` : ""}` : ""
     const snippet = r.snippet?.trim()
       ? `\n   摘要: ${truncateSnippet(r.snippet, snippetMaxChars)}`
       : ""
-    return `[${sid}] ${r.title} (${r.url})${snippet}`
+    return `[${sid}] ${r.title} (${r.url})${page}${snippet}`
   })
 }
 
@@ -183,6 +185,50 @@ export function mergeAcademicSearchHits(
   }
 
   return merged.map((r, idx) => ({ ...r, source_id: String(idx + 1) }))
+}
+
+/** Reciprocal rank fusion over independently ranked retriever lists. */
+export function fuseAcademicSearchHits(
+  rankedLists: AcademicSearchHit[][],
+  topK = 10,
+  rrfK = 60
+): AcademicSearchHit[] {
+  const limit = Number.isFinite(topK) ? Math.max(0, Math.trunc(topK)) : 0
+  const k = Number.isFinite(rrfK) ? Math.max(1, Math.trunc(rrfK)) : 60
+  if (limit === 0) return []
+
+  const fused = new Map<string, { hit: AcademicSearchHit; score: number; firstSeen: number }>()
+  let sequence = 0
+  for (const list of rankedLists) {
+    const seenInList = new Set<string>()
+    for (let rank = 0; rank < list.length; rank += 1) {
+      const hit = list[rank]!
+      const key = canonicalUrlKey(hit.url) || hit.title.trim().toLocaleLowerCase("en-US")
+      if (!key || seenInList.has(key)) continue
+      seenInList.add(key)
+      const existing = fused.get(key)
+      const score = 1 / (k + rank + 1)
+      if (existing) {
+        existing.score += score
+        existing.hit = {
+          ...hit,
+          ...existing.hit,
+          snippet: existing.hit.snippet || hit.snippet,
+          pageNumber: existing.hit.pageNumber ?? hit.pageNumber,
+          documentId: existing.hit.documentId ?? hit.documentId,
+          chunkId: existing.hit.chunkId ?? hit.chunkId,
+          section: existing.hit.section ?? hit.section,
+        }
+      } else {
+        fused.set(key, { hit, score, firstSeen: sequence++ })
+      }
+    }
+  }
+
+  return [...fused.values()]
+    .sort((a, b) => b.score - a.score || a.firstSeen - b.firstSeen)
+    .slice(0, limit)
+    .map(({ hit, score }, index) => ({ ...hit, source_id: String(index + 1), rrfScore: score }))
 }
 
 export function mergeAcademicSearchResponses(
@@ -242,6 +288,8 @@ export function serializeResearchOutputForReasoning(output: Record<string, unkno
       title: r.title,
       url: r.url,
       publishedAt: r.publishedAt,
+      ...(r.pageNumber ? { pageNumber: r.pageNumber } : {}),
+      ...(r.section ? { section: r.section } : {}),
       snippet_preview: r.snippet?.trim()
         ? truncateSnippet(r.snippet, 360)
         : undefined,

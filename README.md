@@ -70,15 +70,84 @@ Agent 挂机闭环见 [AGENTS.md](./AGENTS.md) 与 [.cursor/rules/](.cursor/rule
 
 勿将 `.env` / `.env.local` 提交到 Git。
 
-## Offline PDF retrieval demo
+## Local PDF retrieval demo
 
-With dependencies installed, run a real text-based paper PDF through the existing parser and a temporary in-memory BM25 index:
+The demo parses a real PDF, builds an in-memory chunk index, runs BM25, optional dense embeddings, RRF, and an optional local CrossEncoder, then prints the source page for each excerpt. It never calls a paid API or generates an LLM answer.
+
+Install the pinned local inference dependencies into an isolated environment (CPU only):
 
 ```powershell
+python -m venv .venv-retrieval
+.\.venv-retrieval\Scripts\python.exe -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+.\.venv-retrieval\Scripts\python.exe -m pip install -r scripts/requirements-retrieval.lock.txt
+```
+
+In the first terminal, set an external model cache and start the local service. The first start downloads the pinned models from Hugging Face:
+
+```powershell
+$env:HF_HOME = "$env:LOCALAPPDATA\ScholarKernel\model-cache"
+$env:HF_HUB_CACHE = "$env:HF_HOME\hub"
+$env:LOCAL_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
+$env:LOCAL_RERANK_REVISION = "c5ee24cb16019beea0893ab7796b1df96625c6b8"
+python scripts/local_retrieval_service.py --host 127.0.0.1 --port 8787 --device cpu
+```
+
+In a second terminal, configure the same model IDs and immutable revisions and run a real paper:
+
+```powershell
+$env:LOCAL_EMBEDDING_API_URL = "http://127.0.0.1:8787/embed"
+$env:LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+$env:LOCAL_EMBEDDING_REVISION = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
+$env:LOCAL_EMBEDDING_DIMENSIONS = "384"
+$env:LOCAL_RERANK_API_URL = "http://127.0.0.1:8787/rerank"
+$env:LOCAL_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L6-v2"
+$env:LOCAL_RERANK_REVISION = "c5ee24cb16019beea0893ab7796b1df96625c6b8"
 npm run demo:pdf -- .\paper.pdf "attention mechanism"
 ```
 
-The output lists ranked excerpts with parsed source page numbers. It is extractive retrieval output; it does not call an LLM or claim Dense Retrieval/RRF results. Scanned PDFs or unsupported font encodings need OCR or a configured external layout parser.
+The checked-in lock file records the working Windows CPU environment (`torch==2.15.0+cpu`, `sentence-transformers==6.3.0`, `transformers==5.23.0`). The CrossEncoder above is English-only and was used for the paper demo. The SciFact evaluator defaults to the multilingual `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` model; the full SciFact run did not complete in this validation, so no benchmark result is claimed.
+
+The JSON reports which stages actually ran. If the model service is unavailable, only completed stages are reported and the warning names the missing endpoint; BM25 does not stand in for Dense Retrieval or CrossEncoder results. Scanned PDFs still need OCR or a configured external layout parser. This standalone demo uses a temporary in-memory index; persistent chunks and embeddings use the PostgreSQL migration and conversation-scoped retrieval API described in the engineering validation report.
+
+### BEIR SciFact evaluation
+
+Download the official BEIR SciFact archive outside the repository and verify its published MD5 before extraction:
+
+```powershell
+$data = "$env:LOCALAPPDATA\ScholarKernel\beir"
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+Invoke-WebRequest https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip -OutFile "$data\scifact.zip"
+if ((Get-FileHash "$data\scifact.zip" -Algorithm MD5).Hash.ToLower() -ne "5f7d1de60b170fc8027bb7898e2efca1") { throw "SciFact checksum mismatch" }
+Expand-Archive "$data\scifact.zip" -DestinationPath $data
+npm run eval:scifact -- "$data\scifact" "$data\scholarkernel-scifact.json"
+```
+
+Before running the evaluator, stop the English demo service and start a dedicated service in terminal A with the benchmark CrossEncoder and memory-release option:
+
+```powershell
+$env:HF_HOME = "$env:LOCALAPPDATA\ScholarKernel\model-cache"
+$env:HF_HUB_CACHE = "$env:HF_HOME\hub"
+$env:LOCAL_RELEASE_EMBEDDING_ON_RERANK = "1"
+$env:LOCAL_RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+$env:LOCAL_RERANK_REVISION = "8008f0154ca2387468013ed439df09d70c122412"
+python scripts/local_retrieval_service.py --host 127.0.0.1 --port 8787 --device cpu
+```
+
+In terminal B, configure the same pinned model IDs and endpoints before running the evaluator:
+
+```powershell
+$env:LOCAL_EMBEDDING_API_URL = "http://127.0.0.1:8787/embed"
+$env:LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+$env:LOCAL_EMBEDDING_REVISION = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
+$env:LOCAL_EMBEDDING_DIMENSIONS = "384"
+$env:LOCAL_RERANK_API_URL = "http://127.0.0.1:8787/rerank"
+$env:LOCAL_RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+$env:LOCAL_RERANK_REVISION = "8008f0154ca2387468013ed439df09d70c122412"
+$env:RERANK_TIMEOUT_MS = "120000"
+npm run eval:scifact -- "$data\scifact" "$data\scholarkernel-scifact.json"
+```
+
+The evaluation uses the 300-query BEIR test qrels and the same project BM25, local E5 dense retrieval, RRF (`k=60`), and local CrossEncoder. It records nDCG@10, Recall@10/@100, and MRR@10; CrossEncoder reranks the first 28 RRF results and leaves the remaining RRF order after that prefix, preserving a common 100-result Recall@100 pool. The archive is CC BY-SA 4.0; cite BEIR and the dataset owner when publishing results. This is one English fact-checking benchmark and does not establish quality on other domains.
 
 ## 技术栈
 

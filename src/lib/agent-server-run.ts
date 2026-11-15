@@ -9,6 +9,7 @@ import { createTokenUsageRecorder } from "@/lib/billing/token-audit"
 
 export type AgentRunInput = {
   userId?: string
+  conversationId?: string
   userInput: string
   activeProvider: ActiveProviderConfig
   jobId?: string
@@ -45,11 +46,20 @@ export async function runAgentOnServer(
   const envKeys = runtimeKeysFromEnv()
   const runtimeKeys = mergeRuntimeKeysForServer(input.runtimeKeys, envKeys)
   const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId) : null
+  const retrieveLocalEvidence = input.userId && input.conversationId
+    ? async (query: string) => {
+        const { searchConversationDocumentChunks } = await import("@/lib/document/search-conversation-chunks")
+        const result = await searchConversationDocumentChunks(input.userId!, input.conversationId!, query)
+        return result.hits
+      }
+    : undefined
 
   const executor = new AgentExecutor(
     {
       localFileTool: createFileTool(safeReadTextFile),
       userId: input.userId,
+      conversationId: input.conversationId,
+      retrieveLocalEvidence,
       activeProvider: input.activeProvider,
       jobId: input.jobId,
       recordTokenUsage: billingRecorder

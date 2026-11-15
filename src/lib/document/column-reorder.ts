@@ -5,6 +5,7 @@ export type LayoutTextBlock = {
   y: number
   page: number
   width?: number
+  paragraphStart?: boolean
 }
 
 export type ColumnReorderResult = {
@@ -86,7 +87,7 @@ export function reorderDoubleColumnBlocks(
   for (const g of pageGeometries ?? []) geoByPage.set(g.page, g)
 
   const pages = [...new Set(usable.map((b) => b.page))].sort((a, b) => a - b)
-  const lines: string[] = []
+  const pageTexts: string[] = []
   let doublePages = 0
   let singlePages = 0
 
@@ -97,17 +98,35 @@ export function reorderDoubleColumnBlocks(
     const right = pageBlocks.filter((b) => b.x >= midline)
 
     const sortCol = (col: LayoutTextBlock[]) => col.sort((a, b) => b.y - a.y || a.x - b.x)
+    const renderColumn = (column: LayoutTextBlock[]) => {
+      let text = ""
+      for (const block of column) {
+        const line = block.text.trim()
+        const isHyphenatedLineBreak =
+          text &&
+          !block.paragraphStart &&
+          /(?:^|[^A-Za-z])[A-Za-z]{2,}[-\u2010\u00ad]$/u.test(text.slice(text.lastIndexOf("\n") + 1)) &&
+          /^[a-z]/u.test(line)
+        if (isHyphenatedLineBreak) {
+          text = `${text.slice(0, -1)}${line}`
+        } else {
+          if (text) text += block.paragraphStart ? "\n\n" : "\n"
+          text += line
+        }
+      }
+      return text
+    }
 
     if (isBalancedDoubleColumn(left, right)) {
       doublePages += 1
       const leftPage = sortCol(left)
       const rightPage = sortCol(right)
-      if (leftPage.length) lines.push(...leftPage.map((b) => b.text))
-      if (rightPage.length) lines.push(...rightPage.map((b) => b.text))
+      const columns = [renderColumn(leftPage), renderColumn(rightPage)].filter(Boolean)
+      if (columns.length) pageTexts.push(columns.join("\n\n"))
     } else {
       singlePages += 1
       const single = sortCol(pageBlocks)
-      lines.push(...single.map((b) => b.text))
+      pageTexts.push(renderColumn(single))
     }
   }
 
@@ -120,7 +139,7 @@ export function reorderDoubleColumnBlocks(
           ? "single"
           : "double"
 
-  return { text: lines.join("\n"), layout, blocks: usable.length }
+  return { text: pageTexts.join("\n\n"), layout, blocks: usable.length }
 }
 
 /**

@@ -17,11 +17,13 @@ import {
 import { runAgentOnServer } from "@/lib/agent-server-run"
 import { assertQuotaAvailable, jsonQuotaExceeded, QuotaExceededError } from "@/lib/billing/quota-gate"
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
+import { findOwnedConversation } from "@/lib/conversation-access"
 import type { ActiveProviderConfig, WorkflowNode } from "@/lib/agent/planner"
 import type { AgentExecutorDeps } from "@/lib/agent/executor-types"
 
 type AgentJobBody = {
   userInput?: string
+  conversationId?: string
   provider?: ActiveProviderConfig
   chatHistory?: import("@/lib/agent/planner").ChatHistoryEntry[]
   inference?: AgentExecutorDeps["inference"]
@@ -63,6 +65,12 @@ export async function POST(req: Request) {
   if (!body?.userInput?.trim() || !isValidProvider(body.provider)) {
     return jsonError("Invalid body: userInput and provider required", 400)
   }
+  if (body.conversationId !== undefined && (typeof body.conversationId !== "string" || !body.conversationId.trim())) {
+    return jsonError("Invalid conversationId", 400)
+  }
+  if (body.conversationId && !(await findOwnedConversation(userId, body.conversationId))) {
+    return jsonError("Conversation not found", 404)
+  }
 
   try {
     await assertQuotaAvailable(userId)
@@ -74,6 +82,7 @@ export async function POST(req: Request) {
   const job = await createAgentJob(userId, {
     userInput: body.userInput.trim(),
     provider: body.provider,
+    ...(body.conversationId ? { conversationId: body.conversationId } : {}),
   })
 
   const origin = new URL(req.url)
@@ -108,6 +117,7 @@ export async function POST(req: Request) {
     const result = await runAgentOnServer(
       {
         userId,
+        conversationId: body.conversationId,
         userInput: body.userInput.trim(),
         activeProvider: body.provider,
         jobId: job.id,

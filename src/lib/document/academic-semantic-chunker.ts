@@ -19,7 +19,7 @@ export type AcademicChunkMetadata = z.infer<typeof AcademicChunkMetadataSchema>
 export type AcademicChunk = z.infer<typeof AcademicChunkSchema>
 
 const SECTION_HEADING_RE =
-  /^(?:#{1,3}\s+)?(?:(?:\d+(?:\.\d+)*\.?\s+)|(?:[IVXLC]+\.\s+))?(Abstract|Introduction|Related\s+Work|Background|Preliminaries|Methodology|Methods|Approach|Model|Architecture|Experiments?|Results?|Discussion|Conclusion|Limitations|Future\s+Work|Acknowledgments?|References?|Bibliography|Appendix(?:\s+[A-Z])?)\b/i
+  /^(?:#{1,3}\s+)?(?:(?:\d+(?:\.\d+)*\.?\s+)|(?:[IVXLC]+\.\s+))?(Abstract|Introduction|Related\s+Work|Background|Preliminaries|Methodology|Methods|Approach|Model|Architecture|Experiments?|Results?|Discussion|Conclusion|Limitations|Future\s+Work|Acknowledgments?|References?|Bibliography|Attention\s+Visualizations?|Appendix(?:\s+[A-Z])?)\b/i
 
 const MARKDOWN_HEADING_RE = /^(#{1,3})\s+(.+)$/
 
@@ -41,6 +41,7 @@ const KEYWORD_SECTION_MAP: Array<[RegExp, string]> = [
   [/^discussion\b/i, "Discussion"],
   [/^conclusion\b/i, "Conclusion"],
   [/^references?\b|^bibliography\b/i, "References"],
+  [/^attention\s+visualizations?\b/i, "Figures"],
   [/^appendix\b/i, "Appendix"],
 ]
 
@@ -141,11 +142,13 @@ export function detectSectionTitle(line: string): string | null {
   return matchSectionKeyword(zh[1]!)
 }
 
-function buildLinePageMap(blocks: LayoutTextBlock[]): Map<string, number> {
-  const map = new Map<string, number>()
+function buildLinePageMap(blocks: LayoutTextBlock[]): Map<string, number | null> {
+  const map = new Map<string, number | null>()
   for (const b of blocks) {
     const key = normalizePageMatchText(b.text)
-    if (key.length >= 4 && !map.has(key)) map.set(key, b.page)
+    if (key.length < 4) continue
+    if (!map.has(key)) map.set(key, b.page)
+    else if (map.get(key) !== b.page) map.set(key, null)
   }
   return map
 }
@@ -160,57 +163,40 @@ function normalizePageMatchText(text: string): string {
     .toLocaleLowerCase("en-US")
 }
 
-function inferPageForText(text: string, linePageMap: Map<string, number>): number | undefined {
+function inferPageForText(text: string, linePageMap: Map<string, number | null>): number | undefined {
   const lines = text.split(/\r?\n/).map(normalizePageMatchText).filter(Boolean)
   for (const line of lines) {
     if (line.length < 4) continue
-    const direct = linePageMap.get(line)
-    if (direct) return direct
-    for (const [key, page] of linePageMap) {
-      if (line.includes(key) || key.includes(line)) return page
-    }
+    const page = linePageMap.get(line)
+    if (page !== undefined && page !== null) return page
   }
   return undefined
-}
-
-function estimatePageFromOffset(
-  charOffset: number,
-  totalChars: number,
-  pageGeometries: PageGeometry[]
-): number | undefined {
-  if (!pageGeometries.length || totalChars <= 0) return undefined
-  const pages = pageGeometries.length
-  const ratio = charOffset / totalChars
-  return Math.min(pages, Math.max(1, Math.ceil(ratio * pages)))
 }
 
 type RawSection = {
   title: string
   lines: string[]
-  startOffset: number
 }
 
 function splitIntoSections(text: string): RawSection[] {
   const lines = text.split(/\r?\n/)
   const sections: RawSection[] = []
-  let current: RawSection = { title: "Preamble", lines: [], startOffset: 0 }
-  let offset = 0
+  let current: RawSection = { title: "Preamble", lines: [] }
 
   for (const line of lines) {
     const section = detectSectionTitle(line)
     if (section && current.lines.length > 0) {
       sections.push(current)
-      current = { title: section, lines: [line], startOffset: offset }
+      current = { title: section, lines: [line] }
     } else if (section) {
-      current = { title: section, lines: [line], startOffset: offset }
+      current = { title: section, lines: [line] }
     } else {
       current.lines.push(line)
     }
-    offset += line.length + 1
   }
 
   if (current.lines.length) sections.push(current)
-  if (!sections.length) sections.push({ title: "Document", lines, startOffset: 0 })
+  if (!sections.length) sections.push({ title: "Document", lines })
   return sections
 }
 
@@ -236,6 +222,112 @@ export type SemanticChunkInput = {
   pageGeometries?: PageGeometry[]
 }
 
+const MAX_ACADEMIC_CHUNK_CHARS = 2400
+
+function splitOversizedLine(line: string, maxChars: number): string[] {
+  if (line.length <= maxChars) return [line]
+
+  const sentences = line.split(/(?<=[.!?。！？;；])\s+/u).map((part) => part.trim()).filter(Boolean)
+  const units: string[] = []
+  let sentenceGroup = ""
+  for (const sentence of sentences.length ? sentences : [line]) {
+    if (sentence.length > maxChars) {
+      if (sentenceGroup) units.push(sentenceGroup)
+      sentenceGroup = ""
+      const words = sentence.split(/\s+/u)
+      let wordGroup = ""
+      for (const word of words) {
+        if (word.length > maxChars) {
+          if (wordGroup) units.push(wordGroup)
+          wordGroup = ""
+          const chars = Array.from(word)
+          for (let offset = 0; offset < chars.length; offset += maxChars) {
+            units.push(chars.slice(offset, offset + maxChars).join(""))
+          }
+        } else if (!wordGroup) {
+          wordGroup = word
+        } else if (wordGroup.length + word.length + 1 <= maxChars) {
+          wordGroup += ` ${word}`
+        } else {
+          units.push(wordGroup)
+          wordGroup = word
+        }
+      }
+      if (wordGroup) units.push(wordGroup)
+    } else if (!sentenceGroup) {
+      sentenceGroup = sentence
+    } else if (sentenceGroup.length + sentence.length + 1 <= maxChars) {
+      sentenceGroup += ` ${sentence}`
+    } else {
+      units.push(sentenceGroup)
+      sentenceGroup = sentence
+    }
+  }
+  if (sentenceGroup) units.push(sentenceGroup)
+  return units
+}
+
+function splitSectionLines(
+  lines: string[],
+  linePageMap: Map<string, number | null>,
+  maxChars = MAX_ACADEMIC_CHUNK_CHARS
+): Array<{ text: string; page?: number }> {
+  const paragraphs = lines.join("\n")
+    .split(/\n\s*\n+/u)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+  const chunks: Array<{ text: string; page?: number }> = []
+  let current = ""
+  let currentPage: number | undefined
+
+  const flush = () => {
+    const text = current.trim()
+    if (text) chunks.push({ text, ...(currentPage !== undefined ? { page: currentPage } : {}) })
+    current = ""
+    currentPage = undefined
+  }
+
+  for (let index = 0; index < paragraphs.length; index += 1) {
+    let paragraph = paragraphs[index]!
+    const firstLine = paragraph.split("\n", 1)[0]!.trim()
+    if (detectSectionTitle(firstLine) && paragraphs[index + 1]) {
+      paragraph = `${paragraph}\n${paragraphs[index + 1]!}`
+      index += 1
+    }
+
+    const bodyForPage = paragraph
+      .split("\n")
+      .filter((line) => !detectSectionTitle(line.trim()))
+      .join("\n")
+    const page = inferPageForText(bodyForPage || paragraph, linePageMap)
+    if (current && page !== undefined && currentPage !== undefined && page !== currentPage) flush()
+    if (currentPage === undefined && page !== undefined) currentPage = page
+
+    const segments: string[] = []
+    for (const line of paragraph.split("\n")) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      if (trimmed.length > maxChars) {
+        segments.push(...splitOversizedLine(trimmed, maxChars))
+      } else {
+        segments.push(trimmed)
+      }
+    }
+
+    for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+      const segment = segments[segmentIndex]!
+      const separator = current ? (segmentIndex === 0 ? "\n\n" : "\n") : ""
+      const addition = `${separator}${segment}`
+      if (current && current.length + addition.length > maxChars) flush()
+      if (current && page !== undefined && currentPage !== undefined && page !== currentPage) flush()
+      if (!current && page !== undefined) currentPage = page
+      current += `${current ? (segmentIndex === 0 ? "\n\n" : "\n") : ""}${segment}`
+    }
+  }
+  flush()
+  return chunks
+}
+
 /**
  * 基于 Markdown 标题 / 论文章节关键词的语义切片。
  * 不使用固定 Token 步长截断；每个 Chunk 对应完整学术段落。
@@ -248,27 +340,18 @@ export function semanticChunkAcademicText(input: SemanticChunkInput): AcademicCh
   const sections = mergeTinySections(splitIntoSections(normalized))
   const chunks: AcademicChunk[] = []
 
-  sections.forEach((sec, index) => {
-    const body = sec.lines.join("\n").trim()
-    if (!body) return
-
-    // 优先级：坐标块命中的真实页码 → 按字符偏移估算 → 未知时回落第 1 页
-    const page =
-      inferPageForText(body, linePageMap) ??
-      estimatePageFromOffset(sec.startOffset, normalized.length, input.pageGeometries ?? []) ??
-      1
-
-    chunks.push(
-      AcademicChunkSchema.parse({
-        text: body,
+  for (const sec of sections) {
+    for (const chunk of splitSectionLines(sec.lines, linePageMap)) {
+      chunks.push(AcademicChunkSchema.parse({
+        text: chunk.text,
         metadata: {
           section: sec.title,
-          ...(page ? { page } : {}),
-          index,
+          ...(chunk.page !== undefined ? { page: chunk.page } : {}),
+          index: chunks.length,
         },
-      })
-    )
-  })
+      }))
+    }
+  }
 
   return AcademicChunkArraySchema.parse(chunks)
 }
