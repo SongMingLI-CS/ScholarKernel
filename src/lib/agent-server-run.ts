@@ -13,6 +13,7 @@ export type AgentRunInput = {
   activeProvider: ActiveProviderConfig
   jobId?: string
   interventionSessionId?: string
+  checkpoint?: AgentExecutorDeps["checkpoint"]
   peerReviewCheckpoint?: PeerReviewCheckpointData | null
   onPeerReviewCheckpoint?: AgentExecutorDeps["onPeerReviewCheckpoint"]
   chatHistory?: ChatHistoryEntry[]
@@ -57,6 +58,7 @@ export async function runAgentOnServer(
         ? (payload) => billingRecorder.record(payload)
         : undefined,
       interventionSessionId: input.interventionSessionId ?? input.jobId,
+      checkpoint: input.checkpoint,
       peerReviewCheckpoint: input.peerReviewCheckpoint,
       onPeerReviewCheckpoint: input.onPeerReviewCheckpoint,
       inference: input.inference,

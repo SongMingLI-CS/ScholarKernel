@@ -3,13 +3,17 @@ import { decryptFromStorage } from "@/lib/crypto-server"
 import { runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
 import { runAgentOnServer } from "@/lib/agent-server-run"
 import { isHostedMode } from "@/lib/deployment-mode"
-import { WorkflowPlanParseError, type WorkflowNode } from "@/lib/agent/planner"
-import { mergePeerReviewCheckpoint } from "@/lib/agent/peer-review-checkpoint"
-import { claimAgentJob, failStreamJob, finishAgentJob, getStreamJobStatus, writeJobEvent } from "@/lib/agent-job-store"
+import { WorkflowPlanParseError } from "@/lib/agent/planner"
+import { parsePeerReviewCheckpoint } from "@/lib/agent/peer-review-checkpoint"
+import { claimAgentJob, failStreamJob, finishAgentJob, getStreamJobStatus, readAgentJobSteps, upsertJobStepWithVersion, writeJobEvent } from "@/lib/agent-job-store"
 import { jobEventBus } from "@/lib/job-event-bus"
 import type { AgentExecutorDeps, AgentExecutorHooks } from "@/lib/agent/executor-types"
 import type { JobEventPayloads, JobSubmission } from "@/lib/agent-job-protocol"
-import type { PeerReviewCheckpointData } from "@/lib/agent/peer-review-checkpoint"
+import { createDeltaBuffer, createJobMonitor } from "@/lib/agent-job-progress"
+import { normalizeWorkflowNodes } from "@/lib/agent/workflow-node-guard"
+import { sanitizeAgentErrorText } from "@/lib/agent-job-errors"
+import { JobCheckpointWriteError } from "@/lib/agent/job-step-checkpoint"
+import type { AgentJob } from "../../generated/prisma/client"
 
 const state = globalThis as typeof globalThis & { scholarJobControllers?: Map<string, AbortController> }
 const controllers = state.scholarJobControllers ??= new Map()
@@ -33,23 +37,26 @@ async function storedRuntimeKeys(userId: string): Promise<AgentExecutorDeps["run
 
 type ProgressEvent = Exclude<keyof JobEventPayloads, "done" | "error" | "heartbeat">
 
-export async function executeAgentJob(id: string) {
+export async function executeAgentJob(id: string, requestedAttempt?: number) {
   let controller: AbortController | undefined
-  let monitor: ReturnType<typeof setInterval> | undefined
+  let stopMonitor: (() => void) | undefined
+  let flushDeltas: (() => void) | undefined
+  let job: AgentJob | null = null
   let writes = Promise.resolve()
   const bus = jobEventBus()
 
   try {
-    const job = await claimAgentJob(id)
+    job = await claimAgentJob(id, requestedAttempt)
     if (!job?.userId || job.status !== "running") return
+    const attempt = job.executionAttempt
     const run = job.runConfig as Omit<JobSubmission, "userInput" | "provider">
     const provider = job.provider as JobSubmission["provider"]
     const hosted = isHostedMode()
     const upstream = provider.providerId === "ollama" ? process.env.AGENT_OLLAMA_BASE_URL : undefined
     if (hosted && provider.providerId === "ollama" && !upstream) throw new Error("ServerOllamaNotConfigured")
     const runtimeKeys = await storedRuntimeKeys(job.userId)
-    const secrets = [...new Set([...Object.values(runtimeKeysFromEnv()), ...Object.values(runtimeKeys ?? {})])]
-      .filter(value => Boolean(value?.trim()))
+    const secrets = [...new Set([...Object.values(runtimeKeysFromEnv()), ...Object.values(runtimeKeys ?? {})]
+      .map(value => value?.trim()).filter(Boolean))]
       .sort((a, b) => b.length - a.length)
     const redactText = (text: string) => secrets.reduce((safe, secret) => safe.replaceAll(secret, "[redacted]"), text)
     const redact = <T extends object>(payload: T): T =>
@@ -60,47 +67,66 @@ export async function executeAgentJob(id: string) {
     controller = active
     controllers.set(id, active)
 
-    let polling = false
-    monitor = setInterval(() => {
-      if (polling || active.signal.aborted) return
-      polling = true
-      void getStreamJobStatus(id).then((current) => {
-        if (current?.status !== "running") active.abort()
-      }).catch(() => {
-        console.error("[agent job] state polling failed")
-        active.abort()
-      }).finally(() => { polling = false })
-    }, 500)
+    const isCurrentAttempt = async () => {
+      const current = await getStreamJobStatus(id)
+      return current?.status === "running" && current.executionAttempt === attempt
+    }
     const remainingMs = Math.max(1, (job.executionDeadline?.getTime() ?? Date.now()) - Date.now())
     const signal = AbortSignal.any([active.signal, AbortSignal.timeout(remainingMs)])
+    const steps = await readAgentJobSteps(id)
+    const versions = new Map(steps.map(step => [step.stepKey, step.version]))
+    const completed = new Map<string, unknown>(steps.filter(step => step.status === "done").map(step => [step.stepKey, step.output]))
+    const legacy = job.checkpoint as { nodes?: unknown } | null
+    const restoredPlan = normalizeWorkflowNodes(completed.get("plan") ?? legacy?.nodes)
+    const plan = restoredPlan?.length ? restoredPlan.map(node => {
+      const metadata = { ...node.metadata }
+      delete metadata.streamDrafts
+      delete metadata.activeStreamId
+      delete metadata.streamStatusLines
+      return { ...node, status: "pending" as const, output: undefined, error: undefined, logs: [], metadata }
+    }) : undefined
 
-    let nodes: WorkflowNode[] = []
-    let peerReview: PeerReviewCheckpointData | null = null
-    let pending: JobEventPayloads["intervention_pending"] | null = null
     let directSoFar = ""
-    const push = <Type extends ProgressEvent>(type: Type, payload: JobEventPayloads[Type], save = false) => {
-      const snapshot = save ? redact({ phase: "running", nodes, peerReview, humanInterventionPending: pending }) : undefined
+    const send = <Type extends ProgressEvent>(type: Type, payload: JobEventPayloads[Type]) => {
       const safe = redact(payload)
       writes = writes.then(async () => {
         if (signal.aborted) return
-        const event = await writeJobEvent(id, type, safe, snapshot)
+        const event = await writeJobEvent(id, attempt, type, safe)
         if (!event) { active.abort(); return }
         await bus.publish(id, event)
       })
-      // The runner observes the same rejection at finalization.
       void writes.catch(() => active.abort())
       return writes
     }
+    const delta = createDeltaBuffer(value => {
+      if ("streamPatch" in value) void send("node_patch", value.streamPatch)
+      else void send("stream_delta", value)
+    })
+    flushDeltas = delta.flush
+    const push = <Type extends ProgressEvent>(type: Type, payload: JobEventPayloads[Type]) => {
+      delta.flush()
+      return send(type, payload)
+    }
 
     const hooks: AgentExecutorHooks = {
-      onWorkflowPlanned: (plan) => { nodes = plan; void push("plan", nodes, true) },
+      onWorkflowPlanned: plan => { void push("plan", plan) },
       onNodePatch: (nodeId, patch) => {
-        nodes = nodes.map(node => node.id === nodeId ? { ...node, ...patch, metadata: { ...node.metadata, ...patch.metadata } } : node)
-        if (pending?.nodeId === nodeId && patch.status && patch.status !== "pending_approval") pending = null
-        void push("node_patch", { nodeId, patch }, Boolean(patch.status))
+        if (Object.keys(patch).length === 1 && patch.metadata?.streamDrafts &&
+          typeof patch.metadata.activeStreamId === "string" && Object.keys(patch.metadata).length === 2) {
+          // onProgress already carries the same reviewer draft.
+          return
+        }
+        if (Object.keys(patch).length === 1 && patch.output && typeof patch.output === "object" && "text" in patch.output) {
+          delta.push({ streamPatch: { nodeId, patch } })
+        } else {
+          void push("node_patch", { nodeId, patch })
+        }
       },
       onNodeLog: (nodeId, line) => { void push("node_log", { nodeId, line }) },
-      onProgress: (progress) => { void push(progress.kind === "stream_complete" ? "stream_complete" : "stream_delta", { progress }) },
+      onProgress: (progress) => {
+        if (progress.kind === "stream_delta") delta.push({ progress })
+        else void push(progress.kind === "stream_complete" ? "stream_complete" : "stream_delta", { progress })
+      },
       onDirectChatStart: () => { void push("direct_start", {}) },
       onDirectChatStream: (text) => {
         // Redact before splitting so a provider key in accumulated output never becomes an event.
@@ -110,50 +136,68 @@ export async function executeAgentJob(id: string) {
         const directDelta = prefix ? next.slice(directSoFar.length) : next
         if (!prefix) void push("direct_start", {})
         directSoFar = next
-        void push("stream_delta", { directDelta })
+        delta.push({ directDelta })
       },
       onStreamFlush: ({ reason }) => {
         if (reason === "pre-reasoning-stream") void push("stream_flush", {})
       },
       onPlanHttpError: () => { void push("plan_http_error", { message: "AgentPlanUnavailable" }) },
       onResearchResultsSynced: ({ sources }) => { void push("sources", sources) },
-      onInterventionPending: (event) => { pending = event; void push("intervention_pending", event, true) },
-      onWorkflowTopologyPruned: (plan) => { nodes = plan; pending = null; void push("topology_pruned", nodes, true) },
+      onInterventionPending: (event) => { void push("intervention_pending", event) },
+      onWorkflowTopologyPruned: (plan) => { void push("topology_pruned", plan) },
     }
 
-    if ((await getStreamJobStatus(id))?.status !== "running") return
+    stopMonitor = createJobMonitor(isCurrentAttempt, active)
     const result = await runAgentOnServer({
       userId: job.userId, jobId: id, interventionSessionId: id,
       userInput: job.input, activeProvider: { ...provider, ...(upstream ? { baseUrl: upstream } : {}) },
       runtimeKeys, allowLocalFileAccess: false,
       chatHistory: run.chatHistory, inference: run.inference, planRetryMessage: run.planRetryMessage, signal,
-      onPeerReviewCheckpoint: async (patch) => {
-        peerReview = mergePeerReviewCheckpoint(peerReview, patch)
-        // The completed reviewer snapshot is flushed before its execution continues.
-        await push("checkpoint_saved", {}, true)
+      peerReviewCheckpoint: parsePeerReviewCheckpoint(job.checkpoint),
+      checkpoint: {
+        nodes: plan,
+        completed,
+        save: async (step) => {
+          try {
+            signal.throwIfAborted()
+            const safe = redact(step)
+            if (safe.status === "error") safe.errorMessage = sanitizeAgentErrorText(safe.errorMessage)
+            const version = await upsertJobStepWithVersion(id, attempt, versions.get(step.stepKey) ?? null, safe)
+            if (version === null) throw new JobCheckpointWriteError()
+            versions.set(step.stepKey, version)
+          } catch (error) {
+            console.error("[agent job] checkpoint write failed", id, step.nodeType, error instanceof Error && "code" in error ? error.code : undefined)
+            active.abort()
+            throw new JobCheckpointWriteError()
+          }
+        },
       },
     }, hooks)
     if (directSoFar) await push("stream_complete", { direct: true })
+    delta.flush()
     await writes
     signal.throwIfAborted()
-    const done = await finishAgentJob(id, redact(result))
-    if (done) await bus.publish(id, done)
+    const done = await finishAgentJob(id, redact(result), attempt)
+    if (!done) throw new Error("AgentJobAttemptEnded")
+    await bus.publish(id, done)
   } catch (error) {
     // Flush earlier events before appending the terminal event.
+    flushDeltas?.()
     await writes.catch(() => console.error("[agent job] progress write failed"))
     const replan = error instanceof WorkflowPlanParseError
     const message = replan ? "WorkflowPlanParseError" : error instanceof Error && error.message === "MissingApiKey"
       ? "MissingApiKey"
       : "AgentJobExecutionFailed"
+    if (!job) { console.error("[agent job] claim failed", id); return }
     try {
-      const result = await failStreamJob(id, message, replan ? "replan" : undefined)
+      const result = await failStreamJob(id, message, job.executionAttempt, replan ? "replan" : undefined)
       if (result?.event) await bus.publish(id, result.event)
-      if (result?.status !== "cancelled") console.error("[agent job] execution failed", id, message)
+      if (result?.event) console.error("[agent job] execution failed", id, message)
     } catch {
       console.error("[agent job] terminal state could not be persisted", id)
     }
   } finally {
-    clearInterval(monitor)
+    stopMonitor?.()
     if (controller && controllers.get(id) === controller) controllers.delete(id)
   }
 }

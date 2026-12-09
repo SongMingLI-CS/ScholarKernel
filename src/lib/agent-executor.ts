@@ -21,9 +21,10 @@ import {
 import { createFileTool } from "@/lib/tools/file-tool"
 import { isAbortError } from "@/lib/run-abort"
 import { streamDirectChat } from "@/lib/agent/direct-chat"
+import { JobCheckpointWriteError, workflowStepKey } from "@/lib/agent/job-step-checkpoint"
 import { executePeerReviewGroup, isPeerReviewGroupStart, collectPeerReviewGroup } from "@/lib/agent/peer-review-runner"
 import { executeReasoningNode } from "@/lib/agent/reasoning-runner"
-import type { AgentExecutorDeps, AgentExecutorHooks, ChatHistoryEntry, LlmHistoryMessage } from "@/lib/agent/executor-types"
+import type { AgentExecutorDeps, AgentExecutorHooks, ChatHistoryEntry, LlmHistoryMessage, SubtaskResult } from "@/lib/agent/executor-types"
 export type { AgentExecutorDeps, AgentExecutorHooks, ChatHistoryEntry, LlmHistoryMessage } from "@/lib/agent/executor-types"
 import {
   ACADEMIC_OUTPUT_DISCIPLINE,
@@ -570,15 +571,43 @@ export class AgentExecutor {
     userInput: string,
     options?: { planRetryMessage?: string }
   ): Promise<{ final: string; nodes: WorkflowNode[]; sources: AcademicSearchHit[] }> {
+    const checkpoint = this.deps.checkpoint
     if (isDirectChatInput(userInput)) {
-      console.log("💬 走普通对话路由")
-      const final = await this.runDirectChat(userInput)
+      const step = { stepKey: "direct_chat", nodeType: "direct_chat" }
+      const cached = checkpoint?.completed.get(step.stepKey)
+      if (typeof cached === "string") {
+        this.hooks.onDirectChatStart?.()
+        this.hooks.onDirectChatStream?.(cached)
+        return { final: cached, nodes: [], sources: [] }
+      }
+
+      await checkpoint?.save({ ...step, status: "running" })
+      let final: string
+      try {
+        final = await this.runDirectChat(userInput)
+      } catch (error) {
+        if (!this.deps.signal?.aborted) await checkpoint?.save({ ...step, status: "error", errorMessage: "DirectChatFailed" })
+        throw error
+      }
+      await checkpoint?.save({ ...step, status: "done", output: final })
       return { final, nodes: [], sources: [] }
     }
 
-    console.log("🛠️ 走任务规划路由")
     this.sessionContextMessages = []
-    let nodes = await this.plan(userInput, options?.planRetryMessage ? { retryMessage: options.planRetryMessage } : undefined)
+    const planStep = { stepKey: "plan", nodeType: "plan" }
+    let nodes = checkpoint?.nodes
+    if (nodes) {
+      this.hooks.onWorkflowPlanned?.(nodes)
+    } else {
+      await checkpoint?.save({ ...planStep, status: "running" })
+      try {
+        nodes = await this.plan(userInput, options?.planRetryMessage ? { retryMessage: options.planRetryMessage } : undefined)
+      } catch (error) {
+        if (!this.deps.signal?.aborted) await checkpoint?.save({ ...planStep, status: "error", errorMessage: "WorkflowPlanFailed" })
+        throw error
+      }
+      await checkpoint?.save({ ...planStep, status: "done", output: nodes })
+    }
     const tools = this.buildTools()
     const inf = this.inferenceCfg()
 
@@ -597,6 +626,22 @@ export class AgentExecutor {
     for (let ni = 0; ni < nodes.length; ni++) {
       const n = nodes[ni]!
       this.throwIfAborted()
+      const step = { stepKey: workflowStepKey(n), nodeType: n.type }
+      const cached = checkpoint?.completed.get(step.stepKey) as SubtaskResult | undefined
+      if (cached?.id === n.id && cached.ok) {
+        if (n.type === "research") {
+          const out = cached.output as AcademicSearchResponse
+          sources = mergeAcademicSearchHits(sources, out.results ?? [])
+          citationsMarkdown = synthesizeCitationsMarkdown(sources).markdown
+          this.pushResearchIntoSessionContext(out, citationsMarkdown, n.id)
+        }
+        results.push(cached)
+        execHooks.onNodePatch?.(n.id, { status: "done", output: cached.output, metadata: { resumedFromCheckpoint: true } })
+        continue
+      }
+      const trackNode = n.type !== "peer_review"
+      if (trackNode) await checkpoint?.save({ ...step, status: "running", input: n.input })
+      const resultIndex = results.length
       this.hooks.onNodeLog?.(n.id, `进入节点：${n.id}`)
       execHooks.onNodePatch?.(n.id, { status: "running" })
       execHooks.onNodeLog?.(n.id, `开始执行：${n.type} · ${n.provider}`)
@@ -610,7 +655,9 @@ export class AgentExecutor {
             userInput,
             deps: this.deps,
             hooks: execHooks,
-            checkpoint: this.deps.peerReviewCheckpoint ?? null,
+            checkpoint: nodes.filter(node => node.type === "peer_review").length === group.length
+              ? this.deps.peerReviewCheckpoint ?? null
+              : null,
             onCheckpoint: this.deps.onPeerReviewCheckpoint,
             allWorkflowNodes: nodes,
           })
@@ -932,6 +979,7 @@ export class AgentExecutor {
         results.push(reasoningResult)
         continue
       } catch (e) {
+        if (e instanceof JobCheckpointWriteError || this.deps.signal?.aborted) throw e
         const msg = e instanceof Error ? e.message : String(e)
         const durationMs = Math.round(performance.now() - nodeStartedAt)
         logLlmCallFailure(`run: node ${n.id} (${n.type})`, e)
@@ -976,6 +1024,15 @@ export class AgentExecutor {
             },
           },
         })
+        // Durable jobs must expose failed model stages to the resume API.
+        if (checkpoint && (n.type === "peer_review" || n.type === "reasoning")) throw e
+      } finally {
+        if (checkpoint && trackNode && !this.deps.signal?.aborted) {
+          const result = results[resultIndex]
+          await checkpoint.save(result?.ok
+            ? { ...step, status: "done", output: result }
+            : { ...step, status: "error", errorMessage: result?.summary ?? "WorkflowStepFailed" })
+        }
       }
     }
 

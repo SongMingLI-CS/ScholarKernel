@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   read: vi.fn(),
   status: vi.fn(),
   cancel: vi.fn(),
+  resume: vi.fn(),
 }))
 vi.mock("next/server", async (original) => ({ ...await original<typeof import("next/server")>(), after: state.after }))
 vi.mock("@/lib/auth-user", () => ({ resolveUserIdFromRequest: state.auth }))
@@ -22,6 +23,7 @@ vi.mock("@/lib/agent-job-store", () => ({
   readJobEvents: state.read,
   getStreamJobStatus: state.status,
   cancelAgentJob: state.cancel,
+  resumeAgentJob: state.resume,
 }))
 // The legacy route is exercised during Red without touching a live database.
 vi.mock("@/lib/agent-jobs", () => ({
@@ -128,6 +130,31 @@ describe("agent jobs HTTP workflow", () => {
     expect((await cancel(new Request(base + "/job-one/cancel", { method: "POST" }), context)).status).toBe(404)
     expect(state.read).not.toHaveBeenCalled()
     expect(state.cancel).toHaveBeenCalledWith("job-one", "user-a")
+  })
+
+  it("queues one resumed attempt and returns a cursor on the original job", async () => {
+    const { POST: resume } = await import("../[id]/resume/route")
+    state.resume.mockResolvedValueOnce({ id: "job-one", executionAttempt: 2, attemptStartSequence: 8 })
+    const req = new Request(base + "/job-one/resume", { method: "POST" })
+    state.auth.mockResolvedValueOnce(null)
+    expect((await resume(req, context)).status).toBe(401)
+    expect(state.resume).not.toHaveBeenCalled()
+    const result = await resume(req, context)
+    expect(result.status).toBe(202)
+    expect(await result.json()).toMatchObject({ jobId: "job-one", status: "pending", attempt: 2, afterSeq: 8 })
+    expect(state.resume).toHaveBeenCalledWith("job-one", "user-a")
+    await state.after.mock.calls[0]?.[0]()
+    expect(state.enqueue).toHaveBeenCalledWith("job-one", 2)
+  })
+
+  it("resumes SSE from the latest attempt rather than stopping at an old error", async () => {
+    const { GET } = await import("../[id]/stream/route")
+    state.owned.mockResolvedValueOnce({ status: "done", eventSequence: 9, attemptStartSequence: 8 })
+    state.read.mockResolvedValueOnce([{ seq: 9, id: "9", type: "done", ts: "", payload: { final: "restored" } }])
+    const res = await GET(new Request(base + "/job-one/stream"), context)
+    expect(res.headers.get("X-Agent-Start-After")).toBe("8")
+    expect(await res.text()).toContain("restored")
+    expect(state.read).toHaveBeenCalledWith("job-one", 8)
   })
 
   it("returns an idempotent cancellation response", async () => {

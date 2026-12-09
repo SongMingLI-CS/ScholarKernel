@@ -25,7 +25,8 @@ export async function GET(req: Request, { params }: Context) {
 
   const header = req.headers.get("Last-Event-ID") ?? "0"
   if (!/^\d{1,10}$/.test(header) || Number(header) > 2_147_483_647) return jsonError("Invalid Last-Event-ID", 400)
-  let seq = Number(header)
+  const startAfter = job.attemptStartSequence ?? 0
+  let seq = Math.max(Number(header), startAfter)
   // A progress event can commit between the first SELECT and opening the stream.
   if (seq > job.eventSequence) {
     job = await getStreamJobStatus(id)
@@ -100,5 +101,6 @@ export async function GET(req: Request, { params }: Context) {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-store, no-transform",
     "X-Accel-Buffering": "no",
+    "X-Agent-Start-After": String(startAfter),
   } })
 }

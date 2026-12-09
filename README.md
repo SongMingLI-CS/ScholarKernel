@@ -98,6 +98,12 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 断线后以最后收到的事件 ID 设置 `Last-Event-ID`。取消使用
 `POST /api/agent/jobs/{id}/cancel`，读取和取消均需要任务属主的会话。
 
+处于 `error` 状态的流式任务可由属主调用 `POST /api/agent/jobs/{id}/resume`，
+重新预留 token 配额并复用原有任务和对话消息。响应返回新轮次和 `afterSeq`，
+可作为首次连接的 `Last-Event-ID`。SSE 默认回放当前轮次，并通过
+`X-Agent-Start-After` 告知客户端当前轮次的起始游标。已成功落库的步骤由
+`AgentJobStep` 恢复，上一轮事件继续留存在 PostgreSQL。
+
 事件和最终回复落在 PostgreSQL。配置 `REDIS_URL` 将启用 Redis Streams 缓存，
 单机开发默认使用有界内存缓存，两种配置均从 PostgreSQL 回放缺失事件。
 反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。后台执行由 Next.js

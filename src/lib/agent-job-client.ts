@@ -79,6 +79,8 @@ export async function consumeAgentJob(
         throw new AgentJobClientError("Invalid agent job stream", 400)
       }
 
+      const startAfter = Number(response.headers.get("X-Agent-Start-After"))
+      if (Number.isSafeInteger(startAfter) && startAfter > seq) seq = startAfter
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ""

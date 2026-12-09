@@ -10,7 +10,6 @@ import {
 import type {
   AgentExecutorDeps,
   AgentExecutorHooks,
-  HumanInterventionDecision,
   NodeProgressPayload,
   PeerReviewStreamProgress,
   SubtaskResult,
@@ -347,6 +346,28 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
   const groupStartedAt = performance.now()
 
   const cpState = mergePeerReviewCheckpoint(input.checkpoint ?? null, { subject })
+  const prefix = r1Node!.id === "peer-r1" ? "peer_review" : `peer_review:${r1Node!.id}`
+  const checkpoint = deps.checkpoint
+  const lookup = (stage: string) => checkpoint?.completed.get(`${prefix}:${stage}`)
+  const cachedText = (stage: "r1" | "r2" | "debate" | "r3", legacy?: string) => {
+    const value = lookup(stage)
+    return typeof value === "string" && value.trim() ? value : isStageComplete(cpState, stage) ? legacy : undefined
+  }
+  async function runStage<T>(stage: string, inputData: unknown, work: () => Promise<T>, toOutput: (value: T) => unknown) {
+    const step = { stepKey: `${prefix}:${stage}`, nodeType: "peer_review" }
+    await checkpoint?.save({ ...step, status: "running", input: inputData })
+    let value: T
+    try {
+      value = await work()
+    } catch (error) {
+      if (!deps.signal?.aborted) {
+        await checkpoint?.save({ ...step, status: "error", errorMessage: error instanceof Error ? error.message : "PeerReviewStageFailed" })
+      }
+      throw error
+    }
+    await checkpoint?.save({ ...step, status: "done", output: toOutput(value) })
+    return value
+  }
 
   hooks.onNodeLog?.(r1Node!.id, "【Peer Review】并行启动 Reviewer #1 & #2…")
   hooks.onNodeLog?.(r2Node!.id, "【Peer Review】并行启动 Reviewer #1 & #2…")
@@ -354,34 +375,28 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
   const r1PersonaId = personaIdFromNode(r1Node!, "methodology_critic")
   const r2PersonaId = personaIdFromNode(r2Node!, "innovation_scout")
 
-  const r1Cached = isStageComplete(cpState, "r1") ? cpState.methodologyReview : undefined
-  const r2Cached = isStageComplete(cpState, "r2") ? cpState.innovationReview : undefined
+  const cachedR1 = cachedText("r1", cpState.methodologyReview)
+  const cachedR2 = cachedText("r2", cpState.innovationReview)
 
-  if (!r1Cached || !r2Cached) {
-    hooks.onNodePatch?.(r1Node!.id, { status: r1Cached ? "done" : "running" })
-    hooks.onNodePatch?.(r2Node!.id, { status: r2Cached ? "done" : "running" })
+  const runReviewer = async (stage: "r1" | "r2", node: WorkflowNode, persona: PeerReviewPersonaId, cached?: string) => {
+    const run = () => runSingleReviewer(node, persona, subject, deps, hooks, generateStream, groupStartedAt, cached)
+    if (cached) return run()
+    const result = await runStage(stage, { nodeId: node.id, persona }, async () => {
+      const review = await run()
+      if (checkpoint && !review.text.trim()) throw new Error("EmptyReviewerOutput")
+      return review
+    }, review => review.text)
+    await persistStageCheckpoint(input, cpState, stage === "r1"
+      ? { methodologyReview: result.text, markComplete: stage }
+      : { innovationReview: result.text, markComplete: stage })
+    return result
   }
 
-  // 两路 reviewer 是独立的计费单元。用 Promise.all 时只要一路失败，
-  // 另一路已经产出的文本就不会落盘，恢复时会重新付一次 LLM 费用。
-  // 因此改为 allSettled：先持久化所有成功路，再抛出失败原因。
+  // Flush each reviewer independently as soon as their model call completes.
   const [r1Settled, r2Settled] = await Promise.allSettled([
-    runSingleReviewer(r1Node!, r1PersonaId, subject, deps, hooks, generateStream, groupStartedAt, r1Cached),
-    runSingleReviewer(r2Node!, r2PersonaId, subject, deps, hooks, generateStream, groupStartedAt, r2Cached),
+    runReviewer("r1", r1Node!, r1PersonaId, cachedR1),
+    runReviewer("r2", r2Node!, r2PersonaId, cachedR2),
   ])
-
-  if (r1Settled.status === "fulfilled" && !r1Settled.value.skipped) {
-    await persistStageCheckpoint(input, cpState, {
-      methodologyReview: r1Settled.value.text,
-      markComplete: "r1",
-    })
-  }
-  if (r2Settled.status === "fulfilled" && !r2Settled.value.skipped) {
-    await persistStageCheckpoint(input, cpState, {
-      innovationReview: r2Settled.value.text,
-      markComplete: "r2",
-    })
-  }
 
   if (r1Settled.status === "rejected") throw r1Settled.reason
   if (r2Settled.status === "rejected") throw r2Settled.reason
@@ -398,62 +413,79 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
   const sessionId = deps.interventionSessionId?.trim()
   const needsBreakpoint = shouldTriggerPeerReviewBreakpoint(r1Out.text, r2Out.text)
 
-  if (needsBreakpoint && sessionId && r3Node) {
+  type AppliedDecision = {
+    instruction?: string
+    topology?: ReturnType<typeof pruneWorkflowAfterHumanIntervention>
+  }
+
+  const savedDecision = lookup("decision") as AppliedDecision | undefined
+  const savedDebate = cachedText("debate", cpState.debate)
+  const savedMetaReview = cachedText("r3", cpState.metaReview)
+
+  if (needsBreakpoint && sessionId && r3Node && (savedDecision || (!savedDebate && !savedMetaReview))) {
     const reason = hasPeerReviewScoreGap(r1Out.text, r2Out.text)
       ? "Reviewer scores diverge — wait for expert guidance"
       : "Wait for expert guidance"
 
-    hooks.onNodePatch?.(r3Node.id, {
-      status: "pending_approval",
-      metadata: { interventionReason: reason, personaId: "area_chair" },
-    })
-    hooks.onInterventionPending?.({
-      nodeId: r3Node.id,
-      status: "pending_approval",
-      reason,
-      sessionId,
-    })
-    hooks.onNodeLog?.(r3Node.id, `【Human-in-the-Loop】断点挂起：${reason}`)
-
     const waitFn = input.waitForHumanIntervention ?? waitForHumanIntervention
-    let decision: HumanInterventionDecision
+    let applied: AppliedDecision
     try {
-      decision = await waitFn(sessionId, r3Node.id, reason, deps.signal, deps.userId)
+      applied = savedDecision ?? await runStage("decision", { nodeId: r3Node.id }, async (): Promise<AppliedDecision> => {
+        hooks.onNodePatch?.(r3Node.id, {
+          status: "pending_approval",
+          metadata: { interventionReason: reason, personaId: "area_chair" },
+        })
+        hooks.onInterventionPending?.({ nodeId: r3Node.id, status: "pending_approval", reason, sessionId })
+        hooks.onNodeLog?.(r3Node.id, `【Human-in-the-Loop】断点挂起：${reason}`)
+        const decision = await waitFn(sessionId, r3Node.id, reason, deps.signal, deps.userId)
+        const instruction = decision.action === "redirect" ? decision.instruction.trim() : ""
+        if (!instruction) return {}
+        const topology = pruneWorkflowAfterHumanIntervention({
+          nodes: input.allWorkflowNodes ?? groupNodes,
+          breakpointNodeId: r3Node.id,
+          instruction,
+        })
+        return { instruction, topology }
+      }, value => value)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       hooks.onNodePatch?.(r3Node.id, { status: "error", error: msg })
       throw e
     }
 
-    if (decision.action === "redirect" && decision.instruction.trim()) {
-      humanInstruction = decision.instruction.trim()
-      const baseNodes = decision.prunedNodes ?? input.allWorkflowNodes ?? groupNodes
-      const pruned = pruneWorkflowAfterHumanIntervention({
-        nodes: baseNodes,
-        breakpointNodeId: r3Node.id,
-        instruction: humanInstruction,
-      })
-      skipDebateFromIntervention = pruned.skippedDebate
-      hooks.onWorkflowTopologyPruned?.(pruned.nodes)
-      hooks.onNodeLog?.(r3Node.id, `【Human-in-the-Loop】思考树已剪枝，插入节点 ${pruned.insertedNodeId}`)
+    humanInstruction = applied.instruction
+    if (applied.topology) {
+      skipDebateFromIntervention = applied.topology.skippedDebate
+      hooks.onWorkflowTopologyPruned?.(applied.topology.nodes)
+      for (const [review, persona] of [[r1Out, r1PersonaId], [r2Out, r2PersonaId]] as const) {
+        hooks.onNodePatch?.(review.node.id, {
+          status: "done",
+          output: { text: review.text, personaId: persona },
+          metadata: { personaId: persona, streamDrafts: { [persona]: review.text } },
+        })
+      }
+      hooks.onNodeLog?.(r3Node.id, `【Human-in-the-Loop】思考树已剪枝，插入节点 ${applied.topology.insertedNodeId}`)
     }
 
     hooks.onNodePatch?.(r3Node.id, { status: "running" })
   }
 
-  let debateText = isStageComplete(cpState, "debate") ? cpState.debate ?? "" : ""
+  let debateText = savedDebate ?? ""
 
   if (skipDebateFromIntervention) {
-    debateText = humanInstruction
-      ? `[Human Expert Override — debate skipped]\n${humanInstruction}`
-      : "[Human Expert Override — debate skipped]"
+    if (!debateText) debateText = await runStage("debate", { skipped: true },
+      async () => humanInstruction ? `[Human Expert Override — debate skipped]\n${humanInstruction}` : "[Human Expert Override — debate skipped]",
+      text => text)
     hooks.onNodeLog?.(r1Node!.id, "【Debate Stream】已按专家指令跳过激辩环节")
     hooks.onNodeLog?.(r2Node!.id, "【Debate Stream】已按专家指令跳过激辩环节")
   } else if (!debateText.trim()) {
-    debateText = await generateDebate({
+    debateText = await runStage("debate", { nodeId: r2Node!.id }, () => generateDebate({
       methodologyReview: r1Out.text,
       innovationReview: r2Out.text,
-    })
+    }).then(text => {
+      if (checkpoint && !text.trim()) throw new Error("EmptyDebateOutput")
+      return text
+    }), text => text)
 
     const debateLines = debateText.split("\n").filter(Boolean)
     for (const line of debateLines.slice(0, 24)) {
@@ -505,11 +537,11 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
     .filter(Boolean)
     .join("\n")
 
-  let metaReviewRaw = cpState.metaReview?.trim() ? cpState.metaReview : ""
+  let metaReviewRaw = savedMetaReview ?? ""
 
   if (!metaReviewRaw.trim()) {
     try {
-      metaReviewRaw = await generateReview({
+      metaReviewRaw = await runStage("r3", { nodeId: r3Node!.id, persona: r3PersonaId }, () => generateReview({
         personaId: "area_chair",
         systemPrompt: chairPersona.systemPrompt,
         userPrompt: metaPrompt,
@@ -523,7 +555,10 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
           })
           hooks.onNodePatch?.(r3Node!.id, streamDraftPatch("area_chair", p.text))
         },
-      })
+      }).then(text => {
+        if (checkpoint && !text.trim()) throw new Error("EmptyMetaReview")
+        return text
+      }), text => text)
       await persistStageCheckpoint(input, cpState, { metaReview: metaReviewRaw, markComplete: "r3" })
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
