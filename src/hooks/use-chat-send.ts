@@ -1,34 +1,69 @@
 "use client"
 
-import { appPath } from "@/lib/app-path"
-
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
-import { type ProviderConfig } from "@/lib/ai-gateway"
-import {
-  buildChatHistoryForExecutor,
-} from "@/lib/agent/llm-utils"
+import { appPath } from "@/lib/app-path"
+import { AgentJobClientError, agentJobStreamPath, cancelBrowserJob, consumeAgentJob, submitBrowserJob } from "@/lib/agent-job-client"
+import type { JobEvent, JobResult } from "@/lib/agent-job-protocol"
+import type { AgentExecutorHooks } from "@/lib/agent/executor-types"
 import { loadAgentExecutor } from "@/lib/agent-executor-loader"
-import {
-  WorkflowPlanParseError,
-  type ActiveProviderId,
-} from "@/lib/agent/planner"
-import {
-  bubbleAfterPlanIntercept,
-  connKey,
-  patchAssistantOnCrash,
-  randomChatId,
-} from "@/lib/chat-bubble-utils"
+import { buildChatHistoryForExecutor } from "@/lib/agent/llm-utils"
+import { WorkflowPlanParseError, type ActiveProviderConfig } from "@/lib/agent/planner"
+import { bubbleAfterPlanIntercept, patchAssistantOnCrash, randomChatId } from "@/lib/chat-bubble-utils"
 import { findLastRegenerablePair } from "@/lib/conversation-utils"
-import { useT } from "@/lib/locales"
-import type { LocaleKey } from "@/lib/locales"
+import { dictionary } from "@/lib/locales"
 import { isLikelyCorsBlocked } from "@/lib/network-errors"
-import { isAbortError } from "@/lib/run-abort"
 import { formatUserFacingErrorMessage } from "@/lib/user-facing-errors"
-import { isApiUnauthorizedError } from "@/lib/conversation-api"
 import { formatReferencesContextBlock } from "@/lib/utils/citation-parser"
 import { buildTopologyForActiveProvider, useAgentStore } from "@/store/useAgentStore"
 
 const OLLAMA_DEFAULT = { providerId: "ollama" as const, model: "llama3.1", baseUrl: "http://localhost:11434" }
+const jobKey = (conversationId: string) => `sk:active-agent-job:${conversationId}`
+
+type RemoteRun = {
+  jobId: string
+  conversationId: string
+  assistantId: string
+  provider: ActiveProviderConfig
+}
+type Run = {
+  runId: string
+  assistantId: string
+  conversationId: string | null
+  provider: ActiveProviderConfig
+  controller: AbortController
+  timer: number
+  local: boolean
+  cancelRequested: boolean
+  jobId?: string
+}
+
+function loadRemoteRun(conversationId: string): RemoteRun | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(jobKey(conversationId)) ?? "null") as RemoteRun | null
+  } catch {
+    return null
+  }
+}
+
+function rememberRemoteRun(run: RemoteRun, remove = false) {
+  try {
+    if (!remove) sessionStorage.setItem(jobKey(run.conversationId), JSON.stringify(run))
+    else if (loadRemoteRun(run.conversationId)?.jobId === run.jobId) sessionStorage.removeItem(jobKey(run.conversationId))
+  } catch {
+    // In-memory streaming still works when browsing storage is unavailable.
+  }
+}
+
+async function requestRemoteCancellation(run: Run, jobId: string) {
+  try {
+    await cancelBrowserJob(jobId)
+  } catch {
+    run.cancelRequested = false
+    useAgentStore.getState().actions.pushToast({ messageKey: "chat.stop.failed", variant: "error", ttlMs: 4500 })
+  }
+}
+
+type Retry = { text: string; error: string; kind?: "replan" }
 
 export type UseChatSendOptions = {
   input: string
@@ -39,464 +74,334 @@ export type UseChatSendOptions = {
   maybeAutoTitle: (userText: string) => void
 }
 
-export function useChatSend({
-  input,
-  setInput,
-  lockToBottomOnce,
-  followBottomRef,
-  setTopologyOpen,
-  maybeAutoTitle,
-}: UseChatSendOptions) {
-  const t = useT()
-  const provider = useAgentStore((s) => s.providers.active)
-  const runtimeKeys = useAgentStore((s) => s.runtimeKeys)
-  const connectivity = useAgentStore((s) => s.connectivity)
-  const pushToast = useAgentStore((s) => s.actions.pushToast)
-  const setChatMessages = useAgentStore((s) => s.actions.setChatMessages)
-
+export function useChatSend({ input, setInput, lockToBottomOnce, followBottomRef, setTopologyOpen, maybeAutoTitle }: UseChatSendOptions) {
+  const conversationId = useAgentStore(s => s.conversations.currentId)
+  const loading = useAgentStore(s => s.conversations.loading || !s.conversations.cloudReady)
   const [streaming, setStreaming] = useState(false)
-  const [retryState, setRetryState] = useState<null | { text: string; error: string; kind?: "replan" }>(null)
+  const [retryState, setRetryState] = useState<Retry | null>(null)
   const [planHttpTerminalError, setPlanHttpTerminalError] = useState<string | null>(null)
-
-  const abortRef = useRef<AbortController | null>(null)
-  const metricsTimerRef = useRef<number | null>(null)
-  const streamAssistantTextLenRef = useRef(0)
+  const active = useRef<Run | null>(null)
+  const launching = useRef(false)
   const planRetryMessageRef = useRef<string | undefined>(undefined)
-  const activeRunIdRef = useRef<string | null>(null)
-  const userStoppedRef = useRef(false)
-  const sendModeRef = useRef<"normal" | "regenerate">("normal")
   const lastAssistantIdRef = useRef<string | null>(null)
 
-  useEffect(() => {
-    return () => {
-      if (metricsTimerRef.current != null) window.clearInterval(metricsTimerRef.current)
-    }
-  }, [])
-
-  const stopGeneration = useCallback(() => {
-    if (!streaming) return
-    userStoppedRef.current = true
-    abortRef.current?.abort()
-    abortRef.current = null
-
-    if (metricsTimerRef.current != null) {
-      window.clearInterval(metricsTimerRef.current)
-      metricsTimerRef.current = null
-    }
-
+  const finish = useCallback((run: Run, error?: string) => {
+    window.clearInterval(run.timer)
+    if (active.current !== run) return
+    active.current = null
     const st = useAgentStore.getState()
-    const runId = activeRunIdRef.current ?? st.inference.streaming?.runId
-    if (runId) {
-      st.actions.finishInferenceStream({ runId, now: performance.now(), ok: true })
-      st.actions.patchTopologyNodes({ edge: "done", route: "done", cloud: "done", sink: "done" })
+    st.actions.finishInferenceStream({ runId: run.runId, now: performance.now(), ok: !error, error })
+    st.actions.clearInterventionPending()
+    st.actions.patchTopologyNodes({ edge: "done", route: "done", cloud: error ? "error" : "done", sink: error ? "error" : "done" })
+    setStreaming(false)
+    queueMicrotask(lockToBottomOnce)
+  }, [lockToBottomOnce])
+
+  const isCurrent = useCallback((run: Run) =>
+    active.current === run && useAgentStore.getState().conversations.currentId === run.conversationId && !run.controller.signal.aborted, [])
+
+  const begin = useCallback((assistantId: string, convId: string | null, provider: ActiveProviderConfig, local: boolean) => {
+    const st = useAgentStore.getState()
+    const runId = randomChatId()
+    const controller = new AbortController()
+    const timer = window.setInterval(() => {
+      useAgentStore.getState().actions.tickInferenceStream({ runId, now: performance.now(), charsDelta: 0, firstToken: false })
+    }, 50)
+    const run: Run = { runId, assistantId, conversationId: convId, provider, controller, timer, local, cancelRequested: false }
+    active.current = run
+    lastAssistantIdRef.current = assistantId
+    st.actions.resetWorkflowPlanOutput()
+    st.actions.setTopology(buildTopologyForActiveProvider(provider))
+    st.actions.patchTopologyNodes({ edge: "done", route: "running", cloud: "idle", sink: "idle" })
+    st.actions.startInferenceStream({ runId, assistantMessageId: assistantId, startedAt: performance.now(), ...provider })
+    setPlanHttpTerminalError(null)
+    setRetryState(null)
+    setStreaming(true)
+    setTopologyOpen(true)
+    return run
+  }, [setTopologyOpen])
+
+  const hooksFor = useCallback((run: Run) => {
+    let textLength = 0
+    const applyText = (text: string) => {
+      if (!isCurrent(run)) return
+      const st = useAgentStore.getState()
+      const rendered = bubbleAfterPlanIntercept(text, st.settings.lang, run.local)
+      st.actions.patchChatMessage(run.assistantId, { content: rendered }, run.local)
+      st.actions.tickInferenceStream({ runId: run.runId, now: performance.now(),
+        charsDelta: Math.max(0, rendered.length - textLength),
+        firstToken: rendered.length > 0 && st.inference.streaming?.firstTokenAt == null })
+      textLength = rendered.length
     }
 
-    const aid = lastAssistantIdRef.current
-    if (aid) {
-      const cur = st.chat.messages.find((m) => m.id === aid)?.content?.trim() ?? ""
-      if (!cur) {
-        st.actions.patchChatMessage(aid, { content: t("chat.stopped" as LocaleKey) })
+    const hooks: AgentExecutorHooks = {
+      onWorkflowPlanned: (nodes) => {
+        if (isCurrent(run)) useAgentStore.getState().actions.setWorkflowNodes(
+          nodes.map(n => ({ ...n, title: n.title ?? n.type, logs: n.logs ?? [] })),
+        )
+      },
+      onNodePatch: (id, patch) => {
+        if (!isCurrent(run)) return
+        const st = useAgentStore.getState()
+        const node = st.workflow.nodes.find(n => n.id === id)
+        if (!node) return
+        st.actions.patchWorkflowNode(id, { ...patch, status: patch.status ?? node.status })
+        if (st.intervention.pendingNodeId === id && patch.status && patch.status !== "pending_approval") {
+          st.actions.clearInterventionPending()
+        }
+        const output = patch.output ?? node.output
+        if (node.type === "reasoning" && output && typeof output === "object" && "text" in output && typeof output.text === "string") {
+          applyText(output.text)
+        }
+      },
+      onNodeLog: (id, line) => { if (isCurrent(run)) useAgentStore.getState().actions.appendNodeLog(id, line) },
+      onProgress: (payload) => { if (isCurrent(run)) useAgentStore.getState().actions.applyNodeProgress(payload) },
+      onInterventionPending: (event) => {
+        if (isCurrent(run)) useAgentStore.getState().actions.setInterventionPending({ ...event, jobId: run.jobId })
+      },
+      onWorkflowTopologyPruned: (nodes) => {
+        if (!isCurrent(run)) return
+        useAgentStore.getState().actions.clearInterventionPending()
+        hooks.onWorkflowPlanned?.(nodes)
+      },
+      onPlanHttpError: (message) => { if (isCurrent(run)) setPlanHttpTerminalError(message) },
+      onDirectChatStart: () => {
+        if (!isCurrent(run)) return
+        useAgentStore.getState().actions.patchActiveInferenceStream({ runId: run.runId, patch: { directChat: true } })
+        setTopologyOpen(false)
+      },
+      onDirectChatStream: applyText,
+      onStreamFlush: () => { textLength = 0 },
+      onResearchResultsSynced: ({ sources }) => {
+        if (isCurrent(run) && sources.length) useAgentStore.getState().actions.patchChatMessage(run.assistantId, { sources }, run.local)
+      },
+    }
+    return hooks
+  }, [isCurrent, setTopologyOpen])
+
+  const showResult = useCallback((run: Run, result: JobResult) => {
+    if (!isCurrent(run)) return
+    const st = useAgentStore.getState()
+    const content = result.document && result.displayContent !== undefined
+      ? result.displayContent
+      : bubbleAfterPlanIntercept(result.final, st.settings.lang, run.local)
+    if (result.document) useAgentStore.setState({ canvas: { activeDocument: result.document, canvasOpen: true } })
+    st.actions.patchChatMessage(run.assistantId, { content, sources: result.sources }, run.local)
+  }, [isCurrent])
+
+  const showError = useCallback((run: Run, error: unknown, rawText: string) => {
+    if (!isCurrent(run)) return
+    const st = useAgentStore.getState()
+    const message = formatUserFacingErrorMessage(error, st.settings.lang)
+    const terminal = error instanceof AgentJobClientError ? error.event : undefined
+    if (terminal?.code === "cancelled") {
+      st.actions.patchChatMessage(run.assistantId, { content: terminal.displayContent ?? dictionary[st.settings.lang]["chat.stopped"] }, false)
+      return
+    }
+    if (error instanceof AgentJobClientError && error.status === 401) {
+      st.actions.pushToast({ messageKey: "session.heartbeat.expired", variant: "error", ttlMs: 6200 })
+    }
+    if (error instanceof WorkflowPlanParseError || terminal?.code === "replan") {
+      if (rawText) setRetryState({ text: rawText, error: error instanceof WorkflowPlanParseError ? error.causeDetail ?? "" : "", kind: "replan" })
+      st.actions.setWorkflowNodes([])
+    }
+    if (run.local) {
+      if (isLikelyCorsBlocked(error)) st.actions.openCorsHelp({
+        providerId: run.provider.providerId, baseUrl: run.provider.baseUrl, detail: message,
+      })
+      patchAssistantOnCrash(run.assistantId, error)
+    } else {
+      st.actions.patchChatMessage(run.assistantId, { content: terminal?.displayContent ?? message }, false)
+    }
+    return message
+  }, [isCurrent])
+
+  const subscribe = useCallback(async (run: Run, remote: RemoteRun, rawText = "") => {
+    run.jobId = remote.jobId
+    if (!isCurrent(run)) return
+    const hooks = hooksFor(run)
+    let directText = ""
+    let errorMessage: string | undefined
+    const onEvent = (event: JobEvent) => {
+      switch (event.type) {
+        case "plan": hooks.onWorkflowPlanned?.(event.payload); break
+        case "topology_pruned": hooks.onWorkflowTopologyPruned?.(event.payload); break
+        case "node_patch": hooks.onNodePatch?.(event.payload.nodeId, event.payload.patch); break
+        case "node_log": hooks.onNodeLog?.(event.payload.nodeId, event.payload.line); break
+        case "intervention_pending": hooks.onInterventionPending?.(event.payload); break
+        case "direct_start": directText = ""; hooks.onDirectChatStart?.(); break
+        case "stream_flush": hooks.onStreamFlush?.({ reason: "pre-reasoning-stream" }); break
+        case "plan_http_error": hooks.onPlanHttpError?.(event.payload.message); break
+        case "sources": hooks.onResearchResultsSynced?.({ sources: event.payload, nodeId: "", citationsMarkdown: "" }); break
+        case "stream_delta":
+          if ("directDelta" in event.payload) {
+            directText += event.payload.directDelta
+            hooks.onDirectChatStream?.(directText)
+          } else hooks.onProgress?.(event.payload.progress)
+          break
+        case "stream_complete":
+          if ("progress" in event.payload) hooks.onProgress?.(event.payload.progress)
+          break
       }
     }
 
-    activeRunIdRef.current = null
-    setStreaming(false)
-    pushToast({ messageKey: "chat.stop.done", variant: "success", ttlMs: 2400 })
-  }, [pushToast, streaming, t])
+    try {
+      const result = await consumeAgentJob(agentJobStreamPath(remote.jobId), onEvent, run.controller.signal)
+      showResult(run, result)
+      rememberRemoteRun(remote, true)
+    } catch (error) {
+      if (run.controller.signal.aborted) return
+      errorMessage = showError(run, error, rawText)
+      if (error instanceof AgentJobClientError && error.status !== 401) rememberRemoteRun(remote, true)
+    } finally {
+      finish(run, errorMessage)
+    }
+  }, [finish, hooksFor, isCurrent, showError, showResult])
 
-  const onSend = useCallback(
-    async (textOverride?: string) => {
-      const isRegenerate = sendModeRef.current === "regenerate"
-      sendModeRef.current = "normal"
+  useEffect(() => {
+    const run = active.current
+    if (run && run.conversationId !== conversationId) {
+      run.controller.abort()
+      finish(run)
+    }
+    if (!conversationId || loading) return
+    let obsolete = false
+    queueMicrotask(() => {
+      if (obsolete || active.current || launching.current) return
+      const remote = loadRemoteRun(conversationId)
+      if (!remote?.jobId || remote.conversationId !== conversationId || !remote.assistantId || !remote.provider) return
+      const st = useAgentStore.getState()
+      if (st.conversations.currentId !== conversationId) return
+      if (!st.chat.messages.some(m => m.id === remote.assistantId)) {
+        st.actions.setChatMessages([...st.chat.messages, { id: remote.assistantId, role: "assistant", content: "" }])
+      }
+      void subscribe(begin(remote.assistantId, conversationId, remote.provider, false), remote)
+    })
+    return () => { obsolete = true }
+  }, [begin, conversationId, finish, loading, subscribe])
 
-      const rawInput = (textOverride ?? input).trim()
-      if (!rawInput) return
-      if (streaming) return
-      setRetryState(null)
-      setPlanHttpTerminalError(null)
+  useEffect(() => () => {
+    const run = active.current
+    if (!run) return
+    window.clearInterval(run.timer)
+    run.controller.abort()
+    active.current = null
+  }, [])
 
+  const send = useCallback(async (rawText: string, regenerate = false) => {
+    const rawInput = rawText.trim()
+    if (!rawInput || launching.current || active.current || loading) return
+    launching.current = true
+    let run: Run | undefined
+    let errorMessage: string | undefined
+
+    try {
+      let st = useAgentStore.getState()
+      const local = st.settings.behavior.localOnly
+      let convId = st.conversations.currentId
+      if (!local && !convId) {
+        const created = await st.actions.createConversation()
+        convId = created.id
+        window.history.replaceState(null, "", appPath(`/?c=${encodeURIComponent(convId)}`))
+        st = useAgentStore.getState()
+      }
+
+      const provider = local && st.providers.active.providerId !== "ollama" ? OLLAMA_DEFAULT : st.providers.active
+      if (local && provider !== st.providers.active) st.actions.setActiveProvider(provider)
+      const citationPrefix = formatReferencesContextBlock(st.chat.attachedReferences, st.settings.lang)
+      const userInput = citationPrefix ? `${citationPrefix}${rawInput}` : rawInput
+      const userMessage = { id: randomChatId(), content: userInput, role: "user" as const }
+      const assistant = { id: randomChatId(), content: "", role: "assistant" as const }
       const planRetryMessage = planRetryMessageRef.current
       planRetryMessageRef.current = undefined
 
-      const st0 = useAgentStore.getState()
-      const citationPrefix = formatReferencesContextBlock(st0.chat.attachedReferences, st0.settings.lang)
-      const sendText = citationPrefix ? `${citationPrefix}${rawInput}` : rawInput
+      let history = buildChatHistoryForExecutor(st.chat.messages).slice(-40)
+      // Keep recent turns within the 1 MiB route limit even with long attached context.
+      let historyBudget = 80_000
+      history = history.reverse().flatMap(turn => {
+        if (!historyBudget) return []
+        const content = turn.content.slice(0, historyBudget)
+        historyBudget -= content.length
+        return [{ ...turn, content }]
+      }).reverse()
 
-      const localOnly = useAgentStore.getState().settings.behavior.localOnly
-      if (localOnly && provider.providerId !== "ollama") {
-        useAgentStore.getState().actions.setActiveProvider(OLLAMA_DEFAULT)
+      if (local) {
+        if (!regenerate) st.actions.pushChatMessage(userMessage)
+        st.actions.pushChatMessage(assistant)
+      } else {
+        st.actions.setChatMessages([...st.chat.messages, ...(!regenerate ? [userMessage] : []), assistant])
       }
-      const sendProvider = localOnly
-        ? provider.providerId === "ollama"
-          ? provider
-          : OLLAMA_DEFAULT
-        : provider
-
-      const effectiveKeys = runtimeKeys
-      const needKey = !localOnly && sendProvider.providerId !== "ollama"
-      if (needKey && !useAgentStore.getState().actions.hasRuntimeKeyForProvider(sendProvider.providerId)) {
-        useAgentStore.getState().actions.pushToast({ messageKey: "gateway.toast.missingKey", variant: "error", ttlMs: 5200 })
-        useAgentStore.getState().actions.setActivePanel("keys")
-        return
-      }
-
-      const k = connKey(sendProvider.providerId, sendProvider.baseUrl, sendProvider.model)
-      const conn = connectivity[k]
-      if (conn?.health === "offline") {
-        useAgentStore.getState().actions.pushToast({
-          messageKey: "conn.toast.offline.gotoModels",
-          detail: typeof conn.errorCode === "number" ? `(${conn.errorCode})` : conn.errorCode ? `(${conn.errorCode})` : "",
-          variant: "error",
-          ttlMs: 4200,
-        })
-        useAgentStore.getState().actions.setActivePanel("models")
-        return
-      }
-
-      const userMsg = { id: randomChatId(), role: "user" as const, content: sendText }
-      const assistantId = randomChatId()
-      lastAssistantIdRef.current = assistantId
-
-      if (!isRegenerate) {
-        useAgentStore.getState().actions.pushChatMessage(userMsg)
-        maybeAutoTitle(sendText)
-      }
-      useAgentStore.getState().actions.pushChatMessage({ id: assistantId, role: "assistant", content: "" })
-
-      if (!isRegenerate) {
+      if (!regenerate) {
+        maybeAutoTitle(userInput)
         setInput("")
-        if (citationPrefix) {
-          useAgentStore.getState().actions.clearAttachedReferences()
-        }
+        if (citationPrefix) st.actions.clearAttachedReferences()
       }
       followBottomRef.current = true
       queueMicrotask(lockToBottomOnce)
+      run = begin(assistant.id, convId, provider, local)
 
-      const ctrl = new AbortController()
-      abortRef.current = ctrl
-      userStoppedRef.current = false
-      setStreaming(true)
-
-      setTopologyOpen(true)
-
-      const runId = randomChatId()
-      activeRunIdRef.current = runId
-      const startedAt = performance.now()
-      streamAssistantTextLenRef.current = 0
-      const st = useAgentStore.getState()
-      st.actions.resetWorkflowPlanOutput()
-
-      st.actions.setTopology(buildTopologyForActiveProvider(sendProvider))
-      st.actions.patchTopologyNodes({ edge: "running", route: "running", cloud: "idle", sink: "idle" })
-
-      st.actions.startInferenceStream({
-        runId,
-        assistantMessageId: assistantId,
-        startedAt,
-        providerId: sendProvider.providerId,
-        model: sendProvider.model,
-        baseUrl: sendProvider.baseUrl,
-      })
-
-      metricsTimerRef.current = window.setInterval(() => {
-        useAgentStore.getState().actions.tickInferenceStream({
-          runId,
-          now: performance.now(),
-          charsDelta: 0,
-          firstToken: false,
-        })
-      }, 50)
-
-      const gatewayProvider: ProviderConfig = {
-        providerId: sendProvider.providerId,
-        model: sendProvider.model,
-        baseUrl: sendProvider.baseUrl,
-      }
-
-      let ok = true
-      let errMsg: string | undefined
-
-      const runOnce = async (p: ProviderConfig, agentUserInput: string, planOpts?: { planRetryMessage?: string }) => {
+      if (local) {
         const { AgentExecutor } = await loadAgentExecutor()
-        const executor = new AgentExecutor(
-          {
-            activeProvider: { providerId: p.providerId as ActiveProviderId, model: p.model, baseUrl: p.baseUrl },
-            interventionSessionId: runId,
-            inference: {
-              temperature: useAgentStore.getState().settings.inference.temperature,
-              maxTokens: useAgentStore.getState().settings.inference.maxTokens,
-              contextLimit: useAgentStore.getState().settings.inference.contextLimit,
-            },
-            runtimeKeys: {
-              openai: effectiveKeys?.openai,
-              anthropic: effectiveKeys?.anthropic,
-              google: effectiveKeys?.google,
-              deepseek: effectiveKeys?.deepseek,
-              tavily: effectiveKeys?.tavily,
-              serper: effectiveKeys?.serper,
-            },
-            getRuntimeKeys: () => useAgentStore.getState().actions.getRuntimeKeys(),
-            search: {
-              tavilyApiKey: runtimeKeys?.tavily,
-              serperApiKey: runtimeKeys?.serper,
-            },
-            sourceApiBase: typeof window !== "undefined" ? window.location.origin + appPath("/").replace(/\/$/, "") : undefined,
-            signal: ctrl.signal,
-            localOnly: localOnly || undefined,
-            getChatHistory: () => buildChatHistoryForExecutor(useAgentStore.getState().chat.messages),
-          },
-          {
-            onWorkflowPlanned: (nodes) => {
-              const store = useAgentStore.getState()
-              store.actions.setWorkflowNodes(
-                nodes.map((n) => ({
-                  id: n.id,
-                  type: n.type,
-                  provider: n.provider,
-                  status: n.status,
-                  title: n.title ?? `${n.type}`,
-                  logs: [],
-                  metadata: n.metadata,
-                }))
-              )
-            },
-            onNodePatch: (id, patch) => {
-              const store = useAgentStore.getState()
-              const cur = store.workflow.nodes.find((n) => n.id === id)
-              const nextStatus = patch.status ?? cur?.status ?? "pending"
-              store.actions.patchWorkflowNode(id, {
-                status: nextStatus,
-                output: patch.output,
-                metadata: patch.metadata,
-                error: patch.error,
-              })
-
-              if (store.inference.streaming?.active && store.inference.streaming.assistantMessageId) {
-                const node = store.workflow.nodes.find((n) => n.id === id) ?? cur
-                if (node?.type !== "reasoning") return
-                const out = patch.output ?? node.output
-                const rec = out && typeof out === "object" ? (out as Record<string, unknown>) : null
-                const txt = typeof rec?.["text"] === "string" ? String(rec["text"]) : null
-                if (txt == null) return
-                const lang = store.settings.lang
-                const displayTxt = bubbleAfterPlanIntercept(txt, lang)
-                const prevLen = streamAssistantTextLenRef.current
-                const delta = Math.max(0, displayTxt.length - prevLen)
-                streamAssistantTextLenRef.current = displayTxt.length
-                store.actions.patchChatMessage(store.inference.streaming.assistantMessageId, { content: displayTxt })
-                store.actions.tickInferenceStream({
-                  runId: store.inference.streaming.runId,
-                  now: performance.now(),
-                  charsDelta: delta,
-                  firstToken: displayTxt.length > 0 && store.inference.streaming.firstTokenAt == null,
-                })
-              }
-            },
-            onNodeLog: (id, line) => {
-              useAgentStore.getState().actions.appendNodeLog(id, line)
-            },
-            onProgress: (payload) => {
-              useAgentStore.getState().actions.applyNodeProgress(payload)
-            },
-            onInterventionPending: (event) => {
-              useAgentStore.getState().actions.setInterventionPending({
-                sessionId: event.sessionId,
-                nodeId: event.nodeId,
-                reason: event.reason,
-              })
-            },
-            onWorkflowTopologyPruned: (nodes) => {
-              useAgentStore.getState().actions.setWorkflowNodes(
-                nodes.map((n) => ({
-                  id: n.id,
-                  type: n.type,
-                  provider: n.provider,
-                  status: n.status,
-                  title: n.title ?? `${n.type}`,
-                  logs: n.logs ?? [],
-                  metadata: n.metadata,
-                  output: n.output,
-                  error: n.error,
-                }))
-              )
-            },
-            onPlanHttpError: (message) => {
-              setPlanHttpTerminalError(message)
-            },
-            onDirectChatStart: () => {
-              const store = useAgentStore.getState()
-              store.actions.patchActiveInferenceStream({ runId, patch: { directChat: true } })
-              setTopologyOpen(false)
-            },
-            onDirectChatStream: (acc) => {
-              const store = useAgentStore.getState()
-              const cur = store.inference.streaming
-              const aid = cur?.assistantMessageId
-              if (!cur?.active || cur.runId !== runId || !aid) return
-              const lang = store.settings.lang
-              const displayTxt = bubbleAfterPlanIntercept(acc, lang)
-              const prevLen = streamAssistantTextLenRef.current
-              const delta = Math.max(0, displayTxt.length - prevLen)
-              streamAssistantTextLenRef.current = displayTxt.length
-              store.actions.patchChatMessage(aid, { content: displayTxt })
-              store.actions.tickInferenceStream({
-                runId,
-                now: performance.now(),
-                charsDelta: delta,
-                firstToken: displayTxt.length > 0 && cur.firstTokenAt == null,
-              })
-            },
-            onStreamFlush: ({ reason }) => {
-              if (reason === "pre-reasoning-stream") {
-                streamAssistantTextLenRef.current = 0
-              }
-            },
-            onResearchResultsSynced: ({ sources }) => {
-              const store = useAgentStore.getState()
-              const aid = store.inference.streaming?.assistantMessageId
-              if (!aid || !sources.length) return
-              store.actions.patchChatMessage(aid, { sources })
-            },
-          }
-        )
-
-        useAgentStore.getState().actions.patchTopologyNodes({ edge: "done", route: "running", cloud: "idle", sink: "idle" })
-        return await executor.run(agentUserInput, planOpts)
+        const executor = new AgentExecutor({
+          activeProvider: provider, localOnly: true, inference: st.settings.inference,
+          getChatHistory: () => history, signal: run.controller.signal, interventionSessionId: run.runId,
+          sourceApiBase: window.location.origin + appPath("/").replace(/\/$/, ""),
+        }, hooksFor(run))
+        showResult(run, await executor.run(userInput, { planRetryMessage }))
+      } else if (convId) {
+        const accepted = await submitBrowserJob({
+          userInput, provider: { providerId: provider.providerId, model: provider.model },
+          inference: st.settings.inference, chatHistory: history, planRetryMessage, lang: st.settings.lang,
+          conversationId: convId, assistantMessageId: assistant.id, userMessageId: regenerate ? undefined : userMessage.id,
+        }, assistant.id)
+        const remote = { jobId: accepted.jobId, conversationId: convId, assistantId: assistant.id, provider }
+        rememberRemoteRun(remote)
+        if (run.cancelRequested) void requestRemoteCancellation(run, remote.jobId)
+        launching.current = false
+        const view = useAgentStore.getState().conversations
+        if (!isCurrent(run) && !active.current && !view.loading && view.currentId === convId) {
+          run = begin(assistant.id, convId, provider, false)
+        }
+        await subscribe(run, remote, rawInput)
       }
+    } catch (error) {
+      if (run) errorMessage = showError(run, error, rawInput)
+      else useAgentStore.getState().actions.pushToast({ messageKey: "sidebar.toast.createConversationFailed", variant: "error", ttlMs: 4500 })
+    } finally {
+      if (run) finish(run, errorMessage)
+      // A finished SSE subscription may already have allowed another send.
+      if (!active.current || active.current === run) launching.current = false
+    }
+  }, [begin, finish, followBottomRef, hooksFor, isCurrent, loading, lockToBottomOnce, maybeAutoTitle, setInput, showError, showResult, subscribe])
 
-      try {
-        const { final, sources } = await runOnce(gatewayProvider, sendText, planRetryMessage ? { planRetryMessage } : undefined)
-        if (userStoppedRef.current || ctrl.signal.aborted) {
-          return
-        }
-        useAgentStore.getState().actions.patchTopologyNodes({ edge: "done", route: "done", cloud: "done", sink: "done" })
-        const lang = useAgentStore.getState().settings.lang
-        const finalForBubble = bubbleAfterPlanIntercept(final, lang)
-        useAgentStore.getState().actions.patchChatMessage(assistantId, { content: finalForBubble, sources })
-        queueMicrotask(lockToBottomOnce)
-      } catch (e) {
-        if (isAbortError(e) || userStoppedRef.current || ctrl.signal.aborted) {
-          return
-        }
-        ok = false
-        console.error("[useChatSend] AgentExecutor.run failed:", e)
-        const lang = useAgentStore.getState().settings.lang
-        errMsg = formatUserFacingErrorMessage(e, lang)
-        if (e instanceof WorkflowPlanParseError) {
-          errMsg = formatUserFacingErrorMessage(e, lang)
-          setRetryState({ text: rawInput, error: e.causeDetail ?? e.rawContent ?? "", kind: "replan" })
-          patchAssistantOnCrash(assistantId, e)
-          useAgentStore.getState().actions.setWorkflowNodes([])
-          useAgentStore.getState().actions.patchTopologyNodes({ edge: "done", route: "done", cloud: "done", sink: "done" })
-          queueMicrotask(lockToBottomOnce)
-        } else {
-          const msg = e instanceof Error ? e.message : "StreamFailed"
-          errMsg = formatUserFacingErrorMessage(e, lang)
-          if (isApiUnauthorizedError(e) || /Unauthorized|HTTP 401/i.test(msg)) {
-            useAgentStore.getState().actions.pushToast({
-              messageKey: "session.heartbeat.expired",
-              variant: "error",
-              ttlMs: 6200,
-            })
-          }
-          if (msg.includes("MissingSearchApiKey") && runtimeKeys != null) {
-            useAgentStore.getState().actions.pushToast({
-              messageKey: "search.toast.unauthorizedWhenLockOn",
-              variant: "error",
-              ttlMs: 6200,
-            })
-          }
-          if (/InvalidJSON|InvalidJSON:|ZodError|TaskListSchema|Invalid\\s*JSON/i.test(msg)) {
-            setRetryState({ text: rawInput, error: msg })
-          }
-          const isCloud = sendProvider.providerId !== "ollama"
-          if (isCloud && !msg.includes("MissingApiKey")) {
-            const want = typeof window !== "undefined" ? window.confirm("云端请求失败，是否切换到本地 Ollama 尝试？") : false
-            if (want) {
-              ok = true
-              errMsg = undefined
-              const next = OLLAMA_DEFAULT
-              useAgentStore.getState().actions.setActiveProvider(next)
-              useAgentStore.getState().actions.setTopology(buildTopologyForActiveProvider(next))
-              useAgentStore.getState().actions.patchTopologyNodes({ edge: "running", route: "running", cloud: "idle", sink: "idle" })
-              try {
-                const { final, sources } = await runOnce(next, sendText, planRetryMessage ? { planRetryMessage } : undefined)
-                if (userStoppedRef.current || ctrl.signal.aborted) {
-                  return
-                }
-                useAgentStore.getState().actions.patchTopologyNodes({ edge: "done", route: "done", cloud: "done", sink: "done" })
-                const lang2 = useAgentStore.getState().settings.lang
-                useAgentStore.getState().actions.patchChatMessage(assistantId, {
-                  content: bubbleAfterPlanIntercept(final, lang2),
-                  sources,
-                })
-                queueMicrotask(lockToBottomOnce)
-                return
-              } catch (e2) {
-                if (isAbortError(e2) || userStoppedRef.current || ctrl.signal.aborted) {
-                  return
-                }
-                ok = false
-                console.error("[useChatSend] Ollama fallback failed:", e2)
-                errMsg = formatUserFacingErrorMessage(e2, lang)
-                patchAssistantOnCrash(assistantId, e2)
-              }
-            }
-          }
+  const onSend = useCallback((textOverride?: string) => send(textOverride ?? input), [input, send])
 
-          if (isLikelyCorsBlocked(e)) {
-            useAgentStore.getState().actions.openCorsHelp({
-              providerId: sendProvider.providerId,
-              baseUrl: sendProvider.baseUrl,
-              detail: msg,
-            })
-          }
-          useAgentStore.getState().actions.patchTopologyNodes({ edge: "done", route: "done", cloud: "error", sink: "error" })
-          patchAssistantOnCrash(assistantId, e)
-        }
-      } finally {
-        if (metricsTimerRef.current != null) {
-          window.clearInterval(metricsTimerRef.current)
-          metricsTimerRef.current = null
-        }
-
-        const now = performance.now()
-        useAgentStore.getState().actions.finishInferenceStream({ runId, now, ok, error: errMsg })
-        useAgentStore.getState().actions.clearInterventionPending()
-        if (ok) {
-          useAgentStore.getState().actions.patchTopologyNodes({ edge: "done", route: "done", cloud: "done", sink: "done" })
-        }
-
-        setStreaming(false)
-        abortRef.current = null
-        activeRunIdRef.current = null
-      }
-    },
-    [connectivity, followBottomRef, input, lockToBottomOnce, maybeAutoTitle, provider, runtimeKeys, setInput, setTopologyOpen, streaming]
-  )
+  const stopGeneration = useCallback(() => {
+    const run = active.current
+    if (!run || run.cancelRequested) return
+    run.cancelRequested = true
+    const st = useAgentStore.getState()
+    if (run.local) {
+      const cur = st.chat.messages.find(m => m.id === run.assistantId)?.content?.trim()
+      if (!cur) st.actions.patchChatMessage(run.assistantId, { content: dictionary[st.settings.lang]["chat.stopped"] })
+      run.controller.abort()
+      finish(run)
+    } else if (run.jobId) {
+      void requestRemoteCancellation(run, run.jobId)
+    }
+  }, [finish])
 
   const onRegenerate = useCallback(() => {
-    if (streaming) return
-    const msgs = useAgentStore.getState().chat.messages
-    const pair = findLastRegenerablePair(msgs)
+    if (active.current || launching.current || loading) return
+    const st = useAgentStore.getState()
+    const pair = findLastRegenerablePair(st.chat.messages)
     if (!pair) {
-      pushToast({ messageKey: "chat.regenerate.none", variant: "error", ttlMs: 3200 })
+      st.actions.pushToast({ messageKey: "chat.regenerate.none", variant: "error", ttlMs: 3200 })
       return
     }
-    setChatMessages(msgs.slice(0, pair.trimBeforeIndex))
-    sendModeRef.current = "regenerate"
-    void onSend(pair.userText)
-  }, [onSend, pushToast, setChatMessages, streaming])
+    st.actions.setChatMessages(st.chat.messages.slice(0, pair.trimBeforeIndex))
+    void send(pair.userText, true)
+  }, [loading, send])
 
-  return {
-    streaming,
-    retryState,
-    setRetryState,
-    planHttpTerminalError,
-    onSend,
-    onRegenerate,
-    stopGeneration,
-    planRetryMessageRef,
-    lastAssistantIdRef,
-  }
+  return { streaming, retryState, setRetryState, planHttpTerminalError, onSend, onRegenerate, stopGeneration, planRetryMessageRef, lastAssistantIdRef }
 }

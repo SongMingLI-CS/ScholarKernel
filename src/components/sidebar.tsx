@@ -235,6 +235,7 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
   const conversations = useAgentStore((s) => s.conversations.items)
   const currentConversationId = useAgentStore((s) => s.conversations.currentId)
   const conversationsLoading = useAgentStore((s) => s.conversations.loading)
+  const cloudReady = useAgentStore((s) => s.conversations.cloudReady)
   const runtimeKeys = useAgentStore((s) => s.runtimeKeys)
   const {
     initializeCloud,
@@ -263,10 +264,10 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
 
   useEffect(() => {
     const c = searchParams.get("c")
-    if (c && c !== currentConversationId) {
+    if (cloudReady && c && c !== currentConversationId) {
       void switchConversation(c)
     }
-  }, [searchParams, currentConversationId, switchConversation])
+  }, [cloudReady, searchParams, currentConversationId, switchConversation])
 
   useEffect(() => {
     if (!quickStartOpen) return

@@ -30,13 +30,8 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
   const apiKey = (keyForActiveProvider(runtimeKeys, active.providerId) ?? "").trim()
   normalizeModelId(active.providerId, active.model)
 
-  let model
-  if (active.providerId === "ollama") {
-    model = buildGenModelForActiveProvider(active, runtimeKeys)
-  } else {
-    if (!apiKey) throw new Error("MissingApiKey")
-    model = buildGenModelForActiveProvider(active, runtimeKeys)
-  }
+  if (active.providerId !== "ollama" && !apiKey) throw new Error("MissingApiKey")
+  const model = buildGenModelForActiveProvider(active, runtimeKeys, undefined, deps.signal)
 
   const sys = [
     providerSelfIntro(active),

@@ -22,6 +22,17 @@ type KeyBundle = RuntimeKeys
 const EMPTY_KEY_BUNDLE: KeyBundle = { ...EMPTY_RUNTIME_KEYS }
 
 export const KeysPanel = memo(function KeysPanel() {
+  const hosted = useAgentStore(s => s.hosted)
+  const ready = useAgentStore(s => s.conversations.cloudReady)
+  const lang = useAgentStore(s => s.settings.lang)
+  if (!ready) return null
+  if (hosted) return <p className="p-4 text-sm text-muted-foreground">{
+    lang === "zh" ? "模型供应商密钥由服务端管理。" : "Model provider keys are managed by the server."
+  }</p>
+  return <PrivateKeysPanel />
+})
+
+function PrivateKeysPanel() {
   const t = useT()
   const keyStatus = useAgentStore((s) => s.keys)
   const setKeyStatus = useAgentStore((s) => s.actions.setKeyStatus)
@@ -29,7 +40,7 @@ export const KeysPanel = memo(function KeysPanel() {
   const pushToast = useAgentStore((s) => s.actions.pushToast)
   const runtimeKeys = useAgentStore((s) => s.runtimeKeys)
 
-  const [bundle, setBundle] = useState<KeyBundle>(() => ({ ...EMPTY_KEY_BUNDLE }))
+  const [bundle, setBundle] = useState<KeyBundle>(() => ({ ...EMPTY_KEY_BUNDLE, ...runtimeKeys }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [showBundle, setShowBundle] = useState<Record<string, boolean>>({})
@@ -40,22 +51,6 @@ export const KeysPanel = memo(function KeysPanel() {
       hasEncryptedKeys: hasEncryptedKeysInStorage(),
     }))
   }, [setKeyStatus])
-
-  useEffect(() => {
-    if (!runtimeKeys) return
-    setBundle((prev) => {
-      let changed = false
-      const next = { ...prev }
-      for (const field of RUNTIME_KEY_FIELDS) {
-        const saved = runtimeKeys[field]
-        if (isUsableApiKey(saved) && !isUsableApiKey(prev[field])) {
-          next[field] = saved
-          changed = true
-        }
-      }
-      return changed ? next : prev
-    })
-  }, [runtimeKeys])
 
   const canApply = useMemo(
     () => Object.values(bundle).some((v) => isUsableApiKey(v) || (v ?? "").trim().length > 0),
@@ -265,4 +260,4 @@ export const KeysPanel = memo(function KeysPanel() {
       </div>
     </div>
   )
-})
+}

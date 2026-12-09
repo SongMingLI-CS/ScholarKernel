@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/deployment-mode"
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import {
   EMPTY_RUNTIME_KEYS,
@@ -6,7 +7,7 @@ import {
   type RuntimeKeys,
   type ThemeMode,
 } from "@/store/useAgentStore"
-import { resolveUserIdFromRequest } from "@/lib/auth-user"
+import { DEFAULT_USER_ID, resolveUserIdFromRequest } from "@/lib/auth-user"
 import { decryptFromStorage, encryptForStorage } from "@/lib/crypto-server"
 import type { SettingsPatchBody, SettingsResponse } from "@/lib/db-types"
 import { prisma } from "@/lib/prisma"
@@ -43,6 +44,9 @@ function encryptRuntimeKeys(keys: RuntimeKeys | null): string | null {
 }
 
 async function getOrCreateSettings(userId: string) {
+  if (userId === DEFAULT_USER_ID) {
+    await prisma.user.createMany({ data: [{ id: userId }], skipDuplicates: true })
+  }
   return prisma.userSetting.upsert({
     where: { userId },
     create: { userId, theme: "dark" },
@@ -56,10 +60,12 @@ function toSettingsResponse(row: {
   runtimeKeys: string | null
   updatedAt: Date
 }): SettingsResponse {
+  const hosted = isHostedMode()
   return {
+    ...(hosted ? { hosted: true } : {}),
     userId: row.userId,
     theme: row.theme === "light" ? "light" : "dark",
-    runtimeKeys: decryptRuntimeKeys(row.runtimeKeys),
+    runtimeKeys: hosted ? null : decryptRuntimeKeys(row.runtimeKeys),
     updatedAt: row.updatedAt.toISOString(),
   }
 }
@@ -70,21 +76,21 @@ export async function GET(req: Request) {
     if (!userId) return jsonError("Unauthorized", 401)
     const row = await getOrCreateSettings(userId)
     return jsonOk(toSettingsResponse(row))
-  } catch (e) {
-    console.error("[GET /api/settings]", e)
+  } catch {
+    console.error("[GET /api/settings] settings read failed")
     return jsonError("Failed to load settings", 500)
   }
 }
 
 export async function PATCH(req: Request) {
-  const body = await parseJsonBody<SettingsPatchBody>(req)
-  if (!body) return jsonError("Invalid body", 400)
-
   try {
     const userId = await resolveUserIdFromRequest(req)
     if (!userId) return jsonError("Unauthorized", 401)
+    const body = await parseJsonBody<SettingsPatchBody>(req)
+    if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("Invalid body", 400)
+    if (isHostedMode() && body.runtimeKeys !== undefined) return jsonError("Provider keys are managed by the server", 400)
     const current = await getOrCreateSettings(userId)
-    const currentKeys = decryptRuntimeKeys(current.runtimeKeys)
+    const currentKeys = body.runtimeKeys !== undefined ? decryptRuntimeKeys(current.runtimeKeys) : null
 
     const nextTheme: ThemeMode | undefined =
       body.theme === "light" || body.theme === "dark" ? body.theme : undefined
@@ -103,8 +109,8 @@ export async function PATCH(req: Request) {
     })
 
     return jsonOk(toSettingsResponse(updated))
-  } catch (e) {
-    console.error("[PATCH /api/settings]", e)
+  } catch {
+    console.error("[PATCH /api/settings] settings write failed")
     return jsonError("Failed to update settings", 500)
   }
 }

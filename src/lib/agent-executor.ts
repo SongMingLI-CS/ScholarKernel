@@ -2,7 +2,6 @@ import { generateText, tool, zodSchema, type ToolSet } from "ai"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { createOpenAI } from "@ai-sdk/openai"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
-import { createOllama } from "ai-sdk-ollama"
 import { z } from "zod"
 import { normalizeReferenceSections } from "./reference-sections"
 import {
@@ -52,7 +51,6 @@ import {
   clampTextByChars,
   createPlanningFetch,
   extractLlmHistory,
-  formatPlanCrashDetail,
   formatResearchResultsForSessionContext,
   generatePlanTextWithStructuredFallback,
   isBrowser,
@@ -60,6 +58,7 @@ import {
   isReadFileNotFoundError,
   keyForActiveProvider,
   llmCallSettings,
+  buildGenModelForActiveProvider,
   logLlmCallFailure,
   normalizeModelId,
   normalizeOpenAICompatBaseUrlWithProxy,
@@ -327,10 +326,6 @@ export class AgentExecutor {
     }
 
     const content = planGen.text ?? ""
-    console.log("🔥🔥🔥 RAW_LLM_OUTPUT:", content)
-    if (usesStructuredJson && planGen.output != null) {
-      console.log("🔥🔥🔥 RAW_LLM_OUTPUT (structured):", planGen.output)
-    }
 
     const planModelUsed =
       dsKey
@@ -411,8 +406,7 @@ export class AgentExecutor {
     return nodes
     } catch (error) {
       if (isAbortError(error)) throw error
-      console.error("🔥🔥🔥 PLAN_CRASH_REASON:", error)
-      console.error("🔥 PLAN_CRASH_DETAIL:", formatPlanCrashDetail(error))
+      logLlmCallFailure("workflow planning", error)
       const history = this.deps.getChatHistory?.() ?? []
       const fallbackQuery = buildFallbackSearchQuery(userInput, history)
       const crashNodes: WorkflowNode[] = needsResearchIntent(userInput)
@@ -474,8 +468,7 @@ export class AgentExecutor {
           (path && this.deps.sourceApiBase ? await readSourceText(this.deps.sourceApiBase, path) : null)
         if (!src) throw new Error("MissingSourceContent")
 
-        const provider = createOllama({ baseURL: this.deps.activeProvider.baseUrl })
-        const model = provider(this.deps.activeProvider.model)
+        const model = buildGenModelForActiveProvider(this.deps.activeProvider, undefined, undefined, this.deps.signal)
         const auditModel = this.deps.activeProvider.model
         const auditGen = await generateText({
           model,
@@ -577,8 +570,6 @@ export class AgentExecutor {
     userInput: string,
     options?: { planRetryMessage?: string }
   ): Promise<{ final: string; nodes: WorkflowNode[]; sources: AcademicSearchHit[] }> {
-    console.log("🚀 Agent 收到输入:", userInput)
-
     if (isDirectChatInput(userInput)) {
       console.log("💬 走普通对话路由")
       const final = await this.runDirectChat(userInput)
@@ -648,7 +639,6 @@ export class AgentExecutor {
           const academicOnly = typeof payload["academicOnly"] === "boolean" ? Boolean(payload["academicOnly"]) : true
           const queryList = resolveResearchQueryList(payload, search_query, userInput)
 
-          console.log("🔍 research 节点执行，queries:", queryList)
 
           // inject per-node logger
           const keysNow = this.effectiveSearchKeys()

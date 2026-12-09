@@ -112,6 +112,7 @@ enum AgentJobStatus {
   running
   done
   error
+  cancelled
 }
 
 model AgentJob {
@@ -130,7 +131,27 @@ model AgentJob {
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 
+  idempotencyKey String?
+  requestHash    String?
+  runConfig      Json?
+  eventSequence  Int       @default(0)
+  quotaHoldTokens Int      @default(0)
+  executionDeadline DateTime?
+  events         AgentJobEvent[]
+
+  @@unique([userId, idempotencyKey])
   @@index([userId, status, updatedAt])
+}
+
+model AgentJobEvent {
+  jobId     String
+  job       AgentJob  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  seq       Int
+  type      String
+  payload   Json
+  createdAt DateTime  @default(now())
+
+  @@id([jobId, seq])
 }
 
 // --- Billing models ---

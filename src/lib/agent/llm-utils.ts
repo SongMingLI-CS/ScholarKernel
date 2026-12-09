@@ -121,12 +121,12 @@ export async function consumeStreamTextOutput(
         }
         if (ABSORBED_STREAM_PART_TYPES.has(part.type)) continue
         if (part.type === "error") {
-          console.warn("跳过未知流片段:", part)
+          logLlmCallFailure("provider stream event", part.error)
           continue
         }
-        console.warn("跳过未知流片段:", part)
+        console.warn("[AgentExecutor] unsupported stream event")
       } catch (chunkErr) {
-        console.warn("跳过未知流片段:", part, chunkErr)
+        logLlmCallFailure("stream event processing", chunkErr)
       }
     }
   } catch (e) {
@@ -198,16 +198,11 @@ export function isReadFileNotFoundError(msg: string, path: string): boolean {
 }
 
 export function logLlmCallFailure(context: string, e: unknown) {
-  const msg = e instanceof Error ? e.message : String(e)
-  let httpStatus: number | string = "—"
-  let responseBody: string | undefined
-  if (e && typeof e === "object") {
-    const o = e as Record<string, unknown>
-    if (typeof o.statusCode === "number") httpStatus = o.statusCode
-    const rb = o.responseBody
-    if (typeof rb === "string" && rb.length) responseBody = rb.length > 1200 ? `${rb.slice(0, 1200)}…` : rb
+  let httpStatus: number | undefined
+  if (e && typeof e === "object" && "statusCode" in e && typeof e.statusCode === "number") {
+    httpStatus = e.statusCode
   }
-  console.error(`[AgentExecutor] ${context}`, { httpStatus, message: msg, responseBody })
+  console.error(`[AgentExecutor] ${context}`, { httpStatus })
 }
 
 function unwrapErrorChain(error: unknown): unknown[] {
@@ -284,9 +279,7 @@ export function formatPlanCrashMessage(error: unknown): string {
 }
 
 export function logPlanCrashReason(error: unknown, context: string) {
-  console.error("🔥🔥🔥 PLAN_CRASH_REASON:", error)
-  console.error(`🔥 PLAN_CRASH_CONTEXT: ${context}`)
-  console.error("🔥 PLAN_CRASH_DETAIL:", formatPlanCrashDetail(error))
+  logLlmCallFailure(context, error)
 }
 
 export function keyForActiveProvider(runtimeKeys: AgentExecutorDeps["runtimeKeys"] | undefined, providerId: ActiveProviderId) {
@@ -551,7 +544,7 @@ export async function rewriteResearchSearchQuery(
         return rewritten
       }
     } catch (e) {
-      console.warn("⚠️ LLM query rewrite failed, using rule-based fallback:", e)
+      logLlmCallFailure("query rewrite, falling back to rules", e)
     }
   }
 
@@ -618,13 +611,19 @@ export function serializeSubtaskForReasoning(r: { id: string; ok: boolean; summa
 export function buildGenModelForActiveProvider(
   active: ActiveProviderConfig,
   runtimeKeys: AgentExecutorDeps["runtimeKeys"] | undefined,
-  modelOverride?: string
+  modelOverride?: string,
+  signal?: AbortSignal,
 ): GenModel {
   const normalizedModel = modelOverride ?? normalizeModelId(active.providerId, active.model)
   const apiKey = (keyForActiveProvider(runtimeKeys, active.providerId) ?? "").trim()
 
   if (active.providerId === "ollama") {
-    return createOllama({ baseURL: active.baseUrl })(active.model)
+    // The Ollama SDK does not thread the AI SDK call signal down to chat().
+    const fetchWithAbort: typeof fetch = (input, init) => fetch(input, {
+      ...init,
+      signal: mergeAbortSignals(signal, init?.signal ?? (input instanceof Request ? input.signal : undefined)),
+    })
+    return createOllama({ baseURL: active.baseUrl, fetch: fetchWithAbort })(active.model)
   }
   if (!apiKey) throw new Error("MissingApiKey")
   if (active.providerId === "anthropic") {

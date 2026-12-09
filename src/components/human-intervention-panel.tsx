@@ -21,6 +21,7 @@ export const HumanInterventionPanel = memo(function HumanInterventionPanel({
 }: HumanInterventionPanelProps) {
   const t = useT()
   const sessionId = useAgentStore((s) => s.intervention.sessionId)
+  const jobId = useAgentStore((s) => s.intervention.jobId)
   const wfNodes = useAgentStore((s) => s.workflow.nodes)
   const setWorkflowNodes = useAgentStore((s) => s.actions.setWorkflowNodes)
   const clearIntervention = useAgentStore((s) => s.actions.clearInterventionPending)
@@ -42,11 +43,23 @@ export const HumanInterventionPanel = memo(function HumanInterventionPanel({
 
       setSubmitting(true)
       try {
+        if (!jobId) {
+          const { resolveHumanInterventionSession } = await import("@/lib/agent/human-intervention-gate")
+          const decision = action === "approve"
+            ? { action } as const
+            : { action, instruction: instruction.trim() } as const
+          const result = resolveHumanInterventionSession(sessionId, decision)
+          if (!result.ok) throw new Error(result.error)
+          clearIntervention()
+          return
+        }
+
         const res = await fetch(appPath("/api/agent/intervention"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sessionId,
+            jobId,
             nodeId,
             action,
             instruction: action === "redirect" ? instruction.trim() : undefined,
@@ -72,7 +85,7 @@ export const HumanInterventionPanel = memo(function HumanInterventionPanel({
         setSubmitting(false)
       }
     },
-    [clearIntervention, instruction, nodeId, pushToast, sessionId, setWorkflowNodes, wfNodes]
+    [clearIntervention, instruction, jobId, nodeId, pushToast, sessionId, setWorkflowNodes, wfNodes]
   )
 
   return (

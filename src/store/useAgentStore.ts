@@ -118,6 +118,7 @@ type AgentStore = {
     cloudReady: boolean
   }
   keys: KeyStatus
+  hosted: boolean
   runtimeKeys: RuntimeKeys | null
   providers: {
     active: ProviderConfig
@@ -144,6 +145,7 @@ type AgentStore = {
   }
   intervention: {
     sessionId: string | null
+    jobId: string | null
     pendingNodeId: string | null
     reason: string | null
   }
@@ -176,7 +178,7 @@ type AgentStore = {
     patchTopologyNodes: (patch: Partial<Record<string, TopologyState["nodes"][number]["status"]>>) => void
     setChatMessages: (messages: ChatMessage[]) => void
     pushChatMessage: (m: ChatMessage) => void
-    patchChatMessage: (id: string, patch: Partial<ChatMessage>) => void
+    patchChatMessage: (id: string, patch: Partial<ChatMessage>, persist?: boolean) => void
     setAttachedReferences: (refs: AcademicReference[]) => void
     appendAttachedReferences: (refs: AcademicReference[]) => void
     clearAttachedReferences: () => void
@@ -197,7 +199,7 @@ type AgentStore = {
     patchWorkflowNode: (id: string, patch: Partial<WorkflowNode>) => void
     appendNodeLog: (id: string, line: string) => void
     applyNodeProgress: (payload: import("@/lib/agent/executor-types").NodeProgressPayload) => void
-    setInterventionPending: (input: { sessionId: string; nodeId: string; reason: string }) => void
+    setInterventionPending: (input: { sessionId: string; nodeId: string; reason: string; jobId?: string }) => void
     clearInterventionPending: () => void
     startInferenceStream: (input: StartInferenceStreamInput) => void
     patchActiveInferenceStream: (input: {
@@ -220,7 +222,7 @@ type AgentStore = {
     heartbeatSessionKeys: () => void
     setCanvasOpen: (open: boolean) => void
     closeCanvas: () => void
-    applyScholarCanvasStream: (input: { title: string; content: string; complete: boolean }) => void
+    applyScholarCanvasStream: (input: { title: string; content: string; complete: boolean; persist?: boolean }) => void
     updateCanvasContent: (content: string) => void
   }
 }
@@ -397,6 +399,7 @@ export const useAgentStore = create<AgentStore>()(
           cloudReady: false,
         },
         keys: { hasMasterPassword: false, hasEncryptedKeys: false, unlocked: false },
+        hosted: false,
         runtimeKeys: null,
         providers: {
           active: {
@@ -417,7 +420,7 @@ export const useAgentStore = create<AgentStore>()(
         workflow: { version: 1, activeNodeId: null, isPlannerOutput: false, nodes: [] },
         inference: { streaming: null, last: null, history: [] },
         canvas: { activeDocument: null, canvasOpen: false },
-        intervention: { sessionId: null, pendingNodeId: null, reason: null },
+        intervention: { sessionId: null, jobId: null, pendingNodeId: null, reason: null },
 
         actions: {
           // State guard: only change activePanel string; no side effects.
@@ -611,6 +614,7 @@ export const useAgentStore = create<AgentStore>()(
           })),
         setRuntimeKeys: (keys) =>
           set((s) => {
+            if (s.hosted) return s
             if (keys === null) {
               clearLegacySessionKeys()
               scheduleSettingsSync({ runtimeKeys: null })
@@ -658,13 +662,13 @@ export const useAgentStore = create<AgentStore>()(
             console.error("[persist message]", e)
           )
         },
-        patchChatMessage: (id, patch) => {
+        patchChatMessage: (id, patch, persist = true) => {
           set((s) => ({
             ...s,
             chat: { ...s.chat, messages: s.chat.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)) },
           }))
           const updated = get().chat.messages.find((m) => m.id === id)
-          if (updated) get().actions.persistChatMessage(updated)
+          if (persist && updated) get().actions.persistChatMessage(updated)
         },
         persistChatMessage: (m) => {
           const convId = get().conversations.currentId
@@ -693,7 +697,7 @@ export const useAgentStore = create<AgentStore>()(
           clearLegacySessionKeys()
           try {
             const [settings, list] = await Promise.all([fetchSettings(), fetchConversations()])
-            const cloudKeys = sanitizeRuntimeKeys(settings.runtimeKeys)
+            const cloudKeys = settings.hosted ? null : sanitizeRuntimeKeys(settings.runtimeKeys)
             const unlocked = cloudKeys != null
 
             if (settings.theme === "light" || settings.theme === "dark") {
@@ -703,6 +707,7 @@ export const useAgentStore = create<AgentStore>()(
             set((s) => ({
               ...s,
               settings: { ...s.settings, theme: settings.theme ?? s.settings.theme },
+              hosted: settings.hosted === true,
               runtimeKeys: cloudKeys,
               keys: { ...s.keys, unlocked },
               conversations: {
@@ -757,7 +762,8 @@ export const useAgentStore = create<AgentStore>()(
           return conv
         },
         switchConversation: async (id) => {
-          if (get().conversations.currentId === id && get().chat.messages.length > 0) return
+          const current = get()
+          if (current.conversations.currentId === id && (current.conversations.loading || current.chat.messages.length > 0)) return
           set((s) => ({
             ...s,
             conversations: { ...s.conversations, currentId: id, loading: true },
@@ -765,11 +771,13 @@ export const useAgentStore = create<AgentStore>()(
             canvas: { activeDocument: null, canvasOpen: false },
           }))
           try {
-            const detail = await fetchConversation(id)
+            const detail = await fetchConversation(id, { includeCanvas: true })
+            if (get().conversations.currentId !== id) return
             const messages = detail.messages.map(prismaMessageToChat)
             set((s) => ({
               ...s,
               chat: { messages, attachedReferences: [] },
+              canvas: { activeDocument: detail.activeDocument ?? null, canvasOpen: false },
               conversations: { ...s.conversations, currentId: id, loading: false },
               topology: buildTopologyForActiveProvider(s.providers.active),
             }))
@@ -977,15 +985,15 @@ export const useAgentStore = create<AgentStore>()(
               }),
             },
           })),
-        setInterventionPending: ({ sessionId, nodeId, reason }) =>
+        setInterventionPending: ({ sessionId, nodeId, reason, jobId }) =>
           set((s) => ({
             ...s,
-            intervention: { sessionId, pendingNodeId: nodeId, reason },
+            intervention: { sessionId, jobId: jobId ?? null, pendingNodeId: nodeId, reason },
           })),
         clearInterventionPending: () =>
           set((s) => ({
             ...s,
-            intervention: { sessionId: null, pendingNodeId: null, reason: null },
+            intervention: { sessionId: null, jobId: null, pendingNodeId: null, reason: null },
           })),
         startInferenceStream: (input) =>
           set((s) => ({
@@ -1137,7 +1145,7 @@ export const useAgentStore = create<AgentStore>()(
             ...s,
             canvas: { activeDocument: s.canvas.activeDocument, canvasOpen: false },
           })),
-        applyScholarCanvasStream: ({ title, content, complete }) => {
+        applyScholarCanvasStream: ({ title, content, complete, persist = true }) => {
           const st = get()
           const convId = st.conversations.currentId
           const prev = st.canvas.activeDocument
@@ -1166,7 +1174,7 @@ export const useAgentStore = create<AgentStore>()(
             canvas: { activeDocument: nextDoc, canvasOpen: true },
           }))
 
-          if (!convId) return
+          if (!convId || !persist) return
 
           const schedulePersist = () => {
             if (documentPersistTimer.id) clearTimeout(documentPersistTimer.id)

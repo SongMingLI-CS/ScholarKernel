@@ -80,7 +80,7 @@ export async function safeReadTextFile(
     hint: "只能读取项目根目录内的相对路径。",
   }
   // 绝对路径直接拒绝（在 existsSync 之前，避免通过存在性判断泄露盘外文件信息）
-  if (pathMod.isAbsolute(p)) return outsideError
+  if (pathMod.isAbsolute(relPath) || pathMod.win32.isAbsolute(relPath)) return outsideError
 
   try {
     if (!fs.existsSync(abs)) {

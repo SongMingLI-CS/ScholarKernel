@@ -90,3 +90,21 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 独立部署不设置此变量。不要删除 PostgreSQL 卷；备份同时保存数据库和 `ENCRYPTION_SECRET`。
 
 若服务器连接 Debian 官方源缓慢，可设置 `DEBIAN_MIRROR=http://mirrors.aliyun.com` 再构建；npm 下载缓慢时可设置 `NPM_REGISTRY=https://registry.npmmirror.com`。
+
+## Agent 后台任务与流式恢复
+
+部署前先用 `npm run db:migrate` 应用迁移。`POST /api/agent/jobs` 提交后返回 HTTP 202，
+客户端以 `Idempotency-Key` 安全重试同一请求。使用响应中的 `streamUrl` 接收 SSE，
+断线后以最后收到的事件 ID 设置 `Last-Event-ID`。取消使用
+`POST /api/agent/jobs/{id}/cancel`，读取和取消均需要任务属主的会话。
+
+事件和最终回复落在 PostgreSQL。配置 `REDIS_URL` 将启用 Redis Streams 缓存，
+单机开发默认使用有界内存缓存，两种配置均从 PostgreSQL 回放缺失事件。
+反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。后台执行由 Next.js
+`after()` 触发，当前依赖应用进程持续运行。进程中断后的自动续跑和跨副本人工审批将在独立 Worker 接入时提供。
+任务受理时预留估算 token 配额，金融账本及按实耗结算在后续工作包接入。
+
+Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供应商密钥，
+例如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY` 或 `TAVILY_API_KEY`。
+私有化部署也可从账号加密设置读取密钥。服务端 Ollama 地址可由运维设置为
+`AGENT_OLLAMA_BASE_URL`。需要浏览器直连 Ollama 时，在应用中显式启用仅本地模式。

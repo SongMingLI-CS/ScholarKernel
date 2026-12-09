@@ -161,6 +161,7 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
     if (ctx.jobId) {
       const owned = await prisma.agentJob.findFirst({ where: { id: ctx.jobId, userId } })
       if (owned) {
+        if (owned.executionDeadline) return
         // 与 failAgentJob 同一条铁律：已完成的任务不被事后错误改写。
         // 这里必须 `return` 而不是继续往下走 —— 否则会顺手把另一条活跃任务标成失败。
         if (owned.status === "done") {
@@ -182,7 +183,7 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
     }
 
     const active = await prisma.agentJob.findFirst({
-      where: { userId, status: { in: ["pending", "running"] } },
+      where: { userId, executionDeadline: null, status: { in: ["pending", "running"] } },
       orderBy: { updatedAt: "desc" },
     })
     if (active) {
@@ -215,8 +216,8 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
     }
   }
 
-  return write().catch((e) => {
-    console.error("[persistAgentJobError]", e)
+  return write().catch(() => {
+    console.error("[persistAgentJobError] error state could not be persisted")
   })
 }
 

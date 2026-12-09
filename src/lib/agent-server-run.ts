@@ -21,6 +21,7 @@ export type AgentRunInput = {
   planRetryMessage?: string
   runtimeKeys?: AgentExecutorDeps["runtimeKeys"]
   sourceApiBase?: string
+  allowLocalFileAccess?: boolean
   signal?: AbortSignal
 }
 
@@ -48,7 +49,7 @@ export async function runAgentOnServer(
 
   const executor = new AgentExecutor(
     {
-      localFileTool: createFileTool(safeReadTextFile),
+      localFileTool: createFileTool(input.allowLocalFileAccess === false ? undefined : safeReadTextFile),
       userId: input.userId,
       activeProvider: input.activeProvider,
       jobId: input.jobId,

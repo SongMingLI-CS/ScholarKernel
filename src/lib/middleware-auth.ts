@@ -4,7 +4,8 @@
 
 export const unauthorizedJsonBody = { error: "Unauthorized", status: 401 } as const
 
-const PUBLIC_API_EXACT = new Set(["/api/health"])
+// The Learning Studio route authenticates service requests with its own Bearer secret.
+const PUBLIC_API_EXACT = new Set(["/api/health", "/api/integrations/learning-studio"])
 const PUBLIC_API_PREFIXES = ["/api/auth/"] as const
 const PUBLIC_PAGES = new Set(["/", "/login"])
 
@@ -13,7 +14,7 @@ const PROTECTED_PAGE_PREFIXES = ["/dashboard", "/workspace"] as const
 export function isAuthEnabledInMiddleware(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.AUTH_PASSWORD
   const trimmed = typeof raw === "string" ? raw.trim() : ""
-  return trimmed.length > 0
+  return env.SCHOLAR_HOSTED_MODE === "1" || trimmed.length > 0
 }
 
 function isPublicApiPath(pathname: string): boolean {

@@ -25,11 +25,13 @@ export type MessageMetadata = {
 /** Full conversation with messages for chat panel hydration */
 export type ConversationDetail = ConversationSummary & {
   messages: Array<Omit<PrismaMessage, "createdAt"> & { createdAt: string }>
+  activeDocument?: ScholarDocument | null
   messagesNextCursor?: string | null
   messagesHasMore?: boolean
 }
 
 export type SettingsResponse = {
+  hosted?: boolean
   userId: string
   theme: ThemeMode
   runtimeKeys: RuntimeKeys | null

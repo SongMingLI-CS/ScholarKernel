@@ -103,7 +103,7 @@ export async function POST(req: Request) {
     return jsonError(resolved.error, 404)
   }
 
-  if (job) {
+  if (job && !job.executionDeadline) {
     const nodesToPersist =
       prunedNodes ??
       clientNodes ??

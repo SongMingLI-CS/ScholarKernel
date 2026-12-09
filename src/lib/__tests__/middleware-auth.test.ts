@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   MIDDLEWARE_MATCHER,
   isAuthRequiredInMiddleware,
+  isAuthEnabledInMiddleware,
   isProtectedApiPath,
   isProtectedPagePath,
   isPublicPath,
@@ -52,6 +53,12 @@ describe("middleware-auth", () => {
     expect(isAuthRequiredInMiddleware("/dashboard", "secret")).toBe(true)
     expect(isAuthRequiredInMiddleware("/api/source", "secret")).toBe(true)
     expect(isAuthRequiredInMiddleware("/api/source", "")).toBe(false)
+  })
+
+  it("requires a session in Hosted mode and keeps the exact Learning Studio bearer endpoint reachable", () => {
+    expect(isAuthEnabledInMiddleware({ NODE_ENV: "test", SCHOLAR_HOSTED_MODE: "1" })).toBe(true)
+    expect(isProtectedApiPath("/api/integrations/learning-studio")).toBe(false)
+    expect(isProtectedApiPath("/api/integrations/learning-studio/other")).toBe(true)
   })
 
   it("returns standard unauthorized JSON shape", () => {

@@ -27,7 +27,8 @@ type PendingGate = {
   ownerId?: string
 }
 
-const gates = new Map<string, PendingGate>()
+const state = globalThis as typeof globalThis & { scholarInterventionGates?: Map<string, PendingGate> }
+const gates = state.scholarInterventionGates ??= new Map()
 
 /** 注册挂起等待；由 intervention API 或测试 resolve。 */
 export function waitForHumanIntervention(

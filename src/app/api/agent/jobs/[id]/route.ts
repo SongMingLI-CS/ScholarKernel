@@ -11,5 +11,9 @@ export async function GET(req: Request, ctx: RouteCtx) {
   const { id } = await ctx.params
   const job = await getAgentJobForUser(id, userId)
   if (!job) return jsonError("Not found", 404)
-  return jsonOk(job)
+  return jsonOk({
+    id: job.id, userId: job.userId, status: job.status, input: job.input, provider: job.provider,
+    checkpoint: job.checkpoint, result: job.result, error: job.error, errorMessage: job.errorMessage,
+    createdAt: job.createdAt, updatedAt: job.updatedAt,
+  }, { headers: { "Cache-Control": "no-store" } })
 }

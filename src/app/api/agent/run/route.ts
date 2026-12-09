@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/deployment-mode"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { persistAgentJobError } from "@/lib/agent-jobs"
 import { runAgentOnServer } from "@/lib/agent-server-run"
@@ -26,10 +27,22 @@ function isValidProvider(p: unknown): p is ActiveProviderConfig {
 export async function POST(req: Request) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return jsonError("Unauthorized", 401)
+  if (isHostedMode()) return jsonError("Use /api/agent/jobs", 410)
 
   const body = await parseJsonBody<AgentRunBody>(req)
-  if (!body?.userInput?.trim() || !isValidProvider(body.provider)) {
+  if (typeof body?.userInput !== "string" || !body.userInput.trim() || !isValidProvider(body.provider)) {
     return jsonError("Invalid body: userInput and provider required", 400)
+  }
+
+  if (body.runtimeKeys !== undefined) return jsonError("Provider keys are managed by the server", 400)
+  const provider = { providerId: body.provider.providerId, model: body.provider.model }
+  if (body.provider.providerId === "ollama") {
+    const baseUrl = process.env.AGENT_OLLAMA_BASE_URL
+    if (body.provider.baseUrl && body.provider.baseUrl !== baseUrl && !/^http:\/\/(localhost|127\.0\.0\.1):11434\/?$/.test(body.provider.baseUrl)) {
+      return jsonError("Invalid Ollama upstream", 400)
+    }
+  } else if (body.provider.baseUrl) {
+    return jsonError("Provider upstream is managed by the server", 400)
   }
 
   try {
@@ -39,31 +52,30 @@ export async function POST(req: Request) {
     throw e
   }
 
-  const origin = new URL(req.url)
-  const sourceApiBase = `${origin.protocol}//${origin.host}`
-
   try {
     const result = await runAgentOnServer({
       userId,
       userInput: body.userInput.trim(),
-      activeProvider: body.provider,
+      activeProvider: {
+        ...provider,
+        ...(provider.providerId === "ollama" ? { baseUrl: process.env.AGENT_OLLAMA_BASE_URL } : {}),
+      },
       chatHistory: body.chatHistory,
       inference: body.inference,
       localOnly: body.localOnly,
       planRetryMessage: body.planRetryMessage,
-      runtimeKeys: body.runtimeKeys,
-      sourceApiBase,
+      allowLocalFileAccess: false,
       signal: req.signal,
     })
     return jsonOk(result)
-  } catch (e) {
-    const message = e instanceof Error ? e.message : "Agent run failed"
-    void persistAgentJobError(userId, e, {
+  } catch {
+    const error = new Error("Agent run failed")
+    await persistAgentJobError(userId, error, {
       jobId: body.jobId,
-      userInput: body.userInput?.trim(),
-      provider: body.provider,
+      userInput: body.userInput.trim(),
+      provider,
     })
-    console.error("[POST /api/agent/run]", e)
-    return jsonError(message, 500)
+    console.error("[POST /api/agent/run] execution failed")
+    return jsonError(error.message, 500)
   }
 }

@@ -1290,7 +1290,6 @@ const ChatPanelInner = memo(function ChatPanelInner() {
                   />
                   <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
                     <span>{hotkeysHint}</span>
-                    <span>{t("chat.noBackend")}</span>
                   </div>
                 </div>
               </div>
@@ -1304,8 +1303,7 @@ const ChatPanelInner = memo(function ChatPanelInner() {
                       if (retryState.kind === "replan") {
                         planRetryMessageRef.current = t("chat.replanPlanRetryHint" as LocaleKey)
                       }
-                      setInput(retryState.text)
-                      queueMicrotask(() => onSend())
+                      void onSend(retryState.text)
                     }}
                     disabled={streaming}
                     aria-label={retryState.kind === "replan" ? "replan" : "retry"}

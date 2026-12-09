@@ -30,12 +30,14 @@ export async function GET(req: Request, ctx: RouteCtx) {
   try {
     const url = new URL(req.url)
     const paginateMessages = url.searchParams.has("msgLimit") || url.searchParams.has("msgCursor")
+    const includeCanvas = url.searchParams.get("canvas") === "1"
     const msgLimit = parseLimit(url.searchParams.get("msgLimit"))
     const msgCursor = url.searchParams.get("msgCursor")?.trim() || undefined
 
     const conversation = await prisma.conversation.findFirst({
       where: { id, ...conversationOwnerWhere(userId) },
       include: {
+        ...(includeCanvas ? { documents: { orderBy: { updatedAt: "desc" }, take: 1 } } : {}),
         messages: paginateMessages
           ? {
               orderBy: { createdAt: "asc" },
@@ -47,15 +49,17 @@ export async function GET(req: Request, ctx: RouteCtx) {
     })
     if (!conversation) return jsonError("Conversation not found", 404)
 
+    const { documents, messages, ...rest } = conversation
+    const canvas = includeCanvas ? { activeDocument: documents?.[0] ?? null } : {}
     if (!paginateMessages) {
-      return jsonOk(conversation)
+      return jsonOk({ ...rest, messages, ...canvas })
     }
 
-    const { messages, ...rest } = conversation
     const hasMore = messages.length > msgLimit
     const page = hasMore ? messages.slice(0, msgLimit) : messages
     return jsonOk({
       ...rest,
+      ...canvas,
       messages: page,
       messagesNextCursor: hasMore ? (page[page.length - 1]?.id ?? null) : null,
       messagesHasMore: hasMore,
@@ -68,14 +72,13 @@ export async function GET(req: Request, ctx: RouteCtx) {
 
 export async function PATCH(req: Request, ctx: RouteCtx) {
   const { id } = await ctx.params
-  const body = await parseJsonBody<ConversationPatchBody>(req)
-  if (!body || (body.title === undefined && body.isPinned === undefined)) {
-    return jsonError("Invalid patch body", 400)
-  }
-
   try {
     const { userId, row: existing } = await findOwnedConversation(req, id)
     if (!userId) return jsonError("Unauthorized", 401)
+    const body = await parseJsonBody<ConversationPatchBody>(req)
+    if (!body || (body.title === undefined && body.isPinned === undefined)) {
+      return jsonError("Invalid patch body", 400)
+    }
     if (!existing) return jsonError("Conversation not found", 404)
 
     const conversation = await prisma.conversation.update({

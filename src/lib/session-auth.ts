@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
+import { isHostedMode } from "@/lib/deployment-mode"
 
 export const AUTH_SESSION_COOKIE = "sk_session"
 export const AUTHENTICATED_USER_ID = "primary_user"
@@ -23,7 +24,7 @@ function readAuthenticatedUserId(): string {
 }
 
 export function isAuthEnabled(): boolean {
-  return Boolean(readAuthPassword())
+  return isHostedMode() || Boolean(readAuthPassword())
 }
 
 function assertSessionSecretConfigured() {
