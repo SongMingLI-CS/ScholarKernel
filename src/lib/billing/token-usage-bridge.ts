@@ -1,10 +1,10 @@
-import type { LanguageModelUsage } from "ai"
-
 import { estimateSearchTokenUsage } from "./token-pricing"
 
 export type RecordTokenUsageInput = {
   userId: string
   jobId?: string
+  executionAttempt?: number
+  idempotencyKey?: string
   modelUsed: string
   inputTokens: number
   outputTokens: number
@@ -56,32 +56,34 @@ export function extractUsageCounts(usage: UsageCountsInput | undefined | null): 
 }
 
 /**
- * 记账失败不得影响主流程。
- *
- * 调用点在 `streamed.usage.then(...)` 里 —— 这里的同步抛错会变成
- * unhandled rejection；Node 默认策略下足以打挂进程，而此刻用户已经付过 LLM 费用。
+ * The server recorder returns a promise so the executor can persist usage before checkpointing.
+ * Synchronous compatibility callbacks are isolated from the executor.
  */
+export class UsageAccountingError extends Error {
+  constructor() { super("UsageAccountingUnavailable") }
+}
+
 function safeRecord(
-  record: (input: RecordTokenUsageInput) => void,
+  record: (input: RecordTokenUsageInput) => void | Promise<void>,
   input: RecordTokenUsageInput
-): void {
+) {
   try {
-    record(input)
-  } catch (err) {
-    console.error("[billing] recordTokenUsage threw synchronously:", err)
+    return record(input)
+  } catch {
+    console.error("[billing] recordTokenUsage threw synchronously")
   }
 }
 
 export function recordLlmUsageAsync(
-  ctx: { userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void },
+  ctx: { userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void> },
   modelUsed: string,
-  usage: LanguageModelUsage | undefined | null,
+  usage: UsageCountsInput | undefined | null,
   ttftMs?: number | null
-): void {
+) {
   if (!ctx.userId || !ctx.recordTokenUsage) return
   const counts = extractUsageCounts(usage)
   if (counts.inputTokens + counts.outputTokens <= 0) return
-  safeRecord(ctx.recordTokenUsage, {
+  return safeRecord(ctx.recordTokenUsage, {
     userId: ctx.userId,
     jobId: ctx.jobId,
     modelUsed,
@@ -91,14 +93,14 @@ export function recordLlmUsageAsync(
 }
 
 export function recordSearchUsageAsync(
-  ctx: { userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void },
+  ctx: { userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void> },
   provider: "tavily" | "serper",
   query: string,
   resultChars: number
-): void {
+) {
   if (!ctx.userId || !ctx.recordTokenUsage) return
   const tokens = estimateSearchTokenUsage(query, resultChars)
-  safeRecord(ctx.recordTokenUsage, {
+  return safeRecord(ctx.recordTokenUsage, {
     userId: ctx.userId,
     jobId: ctx.jobId,
     modelUsed: provider === "tavily" ? "tavily-search" : "serper-search",

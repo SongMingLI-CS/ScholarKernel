@@ -108,9 +108,28 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 单机开发默认使用有界内存缓存，两种配置均从 PostgreSQL 回放缺失事件。
 反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。后台执行由 Next.js
 `after()` 触发，当前依赖应用进程持续运行。进程中断后的自动续跑和跨副本人工审批将在独立 Worker 接入时提供。
-任务受理时预留估算 token 配额，金融账本及按实耗结算在后续工作包接入。
+私有化部署沿用 token 配额。Hosted 部署按下文的余额账本预留和结算。
 
 Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供应商密钥，
 例如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY` 或 `TAVILY_API_KEY`。
 私有化部署也可从账号加密设置读取密钥。服务端 Ollama 地址可由运维设置为
 `AGENT_OLLAMA_BASE_URL`。需要浏览器直连 Ollama 时，在应用中显式启用仅本地模式。
+
+## Hosted 余额与 Stripe 充值
+
+启用 Hosted 计费前运行 `npm run db:migrate`。账户初始余额为零，历史 token 用量和
+美元展示字段保留。新托管任务以微美元整数记账，创建和续跑均预留估算额度。
+结束时按该轮次已记录的用量结算；失败、取消或过期且无用量时释放冻结额。
+超出估算的用量仍按实扣除，余额可能为负。余额不足时新任务返回 HTTP 402。
+用量基于应用定价表和供应商返回的统计，检索用量按等效 token 估算。
+
+配置 `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_TOPUP_PRICE_ID`、
+`STRIPE_TOPUP_USD_CENTS` 和 `STRIPE_APP_ORIGIN`。Price 必须是符合配置金额的一次性
+USD 价格，origin 填公网 HTTPS 协议和域名，子路径由 `NEXT_PUBLIC_BASE_PATH` 提供。
+以登录会话和 `Idempotency-Key` 调用 `POST /api/billing/checkout` 取得 `checkoutUrl`。
+在 Stripe 注册含部署子路径的 `/api/billing/webhooks/stripe`，订阅
+`checkout.session.completed` 和 `checkout.session.async_payment_succeeded`。
+到账以签名支付事件和账本为准，余额可在 `GET /api/user/billing-metrics` 的
+`credits` 对象查看，金额字段为十进制微美元字符串。
+
+如执行进程退出且没有连接回放，到期任务的冻结额会在该账户下次提交或续跑时处理。

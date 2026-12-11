@@ -41,6 +41,7 @@ function getState(userId: string) {
 }
 
 vi.mock("@/lib/auth-user", () => ({
+  DEFAULT_USER_ID: "default_user_id",
   resolveUserIdFromRequest: vi.fn(async () => "user-billing-test"),
 }))
 
@@ -55,17 +56,13 @@ vi.mock("@/lib/agent-jobs", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     userBilling: {
-      upsert: vi.fn(async ({ where }: { where: { userId: string }; create?: { userId: string } }) => {
-        getState(where.userId)
-        const s = getState(where.userId)
-        return {
-          userId: where.userId,
-          tokenUsed: s.tokenUsed,
-          tokenQuota: s.tokenQuota,
-          totalSpent: s.totalSpent,
-          updatedAt: new Date(),
-        }
+      findUnique: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        billingState.has(where.userId) ? { userId: where.userId, ...getState(where.userId) } : null),
+      createMany: vi.fn(async ({ data }: { data: { userId: string }[] }) => {
+        for (const row of data) getState(row.userId)
       }),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        ({ userId: where.userId, ...getState(where.userId) })),
     },
     tokenAuditLog: {
       create: vi.fn(async ({ data }: { data: { userId: string; inputTokens: number; outputTokens: number; calculatedCost: number } }) => {

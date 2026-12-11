@@ -208,11 +208,7 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
     },
     deps.signal,
     {
-      onStreamComplete: ({ ttftMs }) => {
-        void streamed.usage.then((usage) => {
-          recordLlmUsageAsync(deps, normalizedModel, usage, ttftMs)
-        })
-      },
+      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, normalizedModel, usage, ttftMs),
     }
   )
 

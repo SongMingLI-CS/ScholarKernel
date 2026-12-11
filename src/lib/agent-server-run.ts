@@ -12,6 +12,7 @@ export type AgentRunInput = {
   userInput: string
   activeProvider: ActiveProviderConfig
   jobId?: string
+  executionAttempt?: number
   interventionSessionId?: string
   checkpoint?: AgentExecutorDeps["checkpoint"]
   peerReviewCheckpoint?: PeerReviewCheckpointData | null
@@ -46,7 +47,7 @@ export async function runAgentOnServer(
 ) {
   const envKeys = runtimeKeysFromEnv()
   const runtimeKeys = mergeRuntimeKeysForServer(input.runtimeKeys, envKeys)
-  const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId) : null
+  const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId, input.executionAttempt) : null
 
   const executor = new AgentExecutor(
     {
@@ -73,5 +74,9 @@ export async function runAgentOnServer(
     hooks
   )
 
-  return executor.run(input.userInput, input.planRetryMessage ? { planRetryMessage: input.planRetryMessage } : undefined)
+  try {
+    return await executor.run(input.userInput, input.planRetryMessage ? { planRetryMessage: input.planRetryMessage } : undefined)
+  } finally {
+    billingRecorder?.assertHealthy()
+  }
 }

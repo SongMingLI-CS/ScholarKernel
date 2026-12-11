@@ -172,11 +172,7 @@ async function defaultGenerateReviewStream(
     },
     deps.signal,
     {
-      onStreamComplete: ({ ttftMs }) => {
-        void streamed.usage.then((usage) => {
-          recordLlmUsageAsync(deps, modelUsed, usage, ttftMs)
-        })
-      },
+      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, modelUsed, usage, ttftMs),
     }
   )
 

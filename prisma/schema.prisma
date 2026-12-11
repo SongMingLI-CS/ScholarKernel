@@ -192,6 +192,11 @@ model UserBilling {
   totalSpent Float    @default(0)
   tokenQuota Int      @default(500000)
   tokenUsed  Int      @default(0)
+  balanceMicroUsd BigInt @default(0)
+  heldMicroUsd BigInt @default(0)
+  planTier String @default("free")
+  billingMode String @default("hosted")
+  cycleResetAt DateTime?
   updatedAt  DateTime @updatedAt
 }
 
@@ -204,9 +209,47 @@ model TokenAuditLog {
   inputTokens    Int      @default(0)
   outputTokens   Int      @default(0)
   calculatedCost Float    @default(0)
+  calculatedCostMicroUsd BigInt @default(0)
+  idempotencyKey String? @unique
+  executionAttempt Int?
   ttftMs         Int?
   createdAt      DateTime @default(now())
 
   @@index([userId, createdAt])
   @@index([userId, jobId])
+}
+
+enum BillingLedgerType {
+  grant
+  topup
+  reserve
+  settle
+  refund
+  expire
+}
+
+model BillingLedger {
+  id                   String            @id @default(cuid())
+  userId               String
+  jobId                String?
+  executionAttempt     Int?
+  idempotencyKey       String            @unique
+  type                 BillingLedgerType
+  amountMicroUsd       BigInt
+  heldDeltaMicroUsd    BigInt
+  balanceAfterMicroUsd BigInt
+  heldAfterMicroUsd    BigInt
+  metadata             Json?
+  createdAt            DateTime          @default(now())
+
+  @@index([userId, createdAt])
+  @@index([jobId, executionAttempt])
+}
+
+model BillingWebhookEvent {
+  provider String
+  eventId  String
+  createdAt DateTime @default(now())
+
+  @@id([provider, eventId])
 }

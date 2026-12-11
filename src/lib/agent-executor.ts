@@ -70,7 +70,7 @@ import {
   trimHistoryToContextLimit,
   type GenModel,
 } from "@/lib/agent/llm-utils"
-import { recordLlmUsageAsync, recordSearchUsageAsync } from "@/lib/billing/token-usage-bridge"
+import { recordLlmUsageAsync, recordSearchUsageAsync, UsageAccountingError } from "@/lib/billing/token-usage-bridge"
 export {
   buildChatHistoryForExecutor,
   extractLlmHistory,
@@ -332,7 +332,7 @@ export class AgentExecutor {
       dsKey
         ? "deepseek-chat"
         : normalizeModelId(active.providerId, active.model)
-    recordLlmUsageAsync(this.deps, planModelUsed, planGen.usage)
+    await recordLlmUsageAsync(this.deps, planModelUsed, planGen.totalUsage ?? planGen.usage)
 
     const list = usesStructuredJson
       ? parseAndValidateTaskList(planGen.text, planGen.output as unknown)
@@ -406,7 +406,7 @@ export class AgentExecutor {
     this.hooks.onWorkflowPlanned?.(nodes)
     return nodes
     } catch (error) {
-      if (isAbortError(error)) throw error
+      if (isAbortError(error) || error instanceof UsageAccountingError) throw error
       logLlmCallFailure("workflow planning", error)
       const history = this.deps.getChatHistory?.() ?? []
       const fallbackQuery = buildFallbackSearchQuery(userInput, history)
@@ -490,7 +490,7 @@ export class AgentExecutor {
             clampTextByChars(src, inf.contextLimit),
           ].join("\n"),
         })
-        recordLlmUsageAsync(this.deps, auditModel, auditGen.usage)
+        await recordLlmUsageAsync(this.deps, auditModel, auditGen.totalUsage ?? auditGen.usage)
         return { ok: true, path, focus, report: auditGen.text }
       },
     })
@@ -538,7 +538,7 @@ export class AgentExecutor {
           ].join("\n"),
           prompt: [`Topic: ${topic}`, constraints ? `Constraints: ${constraints}` : ""].filter(Boolean).join("\n"),
         })
-        recordLlmUsageAsync(this.deps, normalizedModel, reviewGen.usage)
+        await recordLlmUsageAsync(this.deps, normalizedModel, reviewGen.totalUsage ?? reviewGen.usage)
 
         return { ok: true, provider: active.providerId, review: reviewGen.text }
       },
@@ -546,6 +546,7 @@ export class AgentExecutor {
 
     const academicSearch = createAcademicSearchTool({
       ...this.effectiveSearchKeys(),
+      onUsage: (provider, query, chars) => recordSearchUsageAsync(this.deps, provider, query, chars),
     })
 
     const readLocalFile = this.deps.localFileTool ?? createFileTool()
@@ -692,6 +693,7 @@ export class AgentExecutor {
           const academicSearch = createAcademicSearchTool({
             ...keysNow,
             onLog: (line) => this.hooks.onNodeLog?.(n.id, line),
+            onUsage: (provider, query, chars) => recordSearchUsageAsync(this.deps, provider, query, chars),
           })
 
           const exec = academicSearch.execute!
@@ -727,6 +729,7 @@ export class AgentExecutor {
               out = mergeAcademicSearchResponses(outs as AcademicSearchResponse[], queryList.join(" | "))
             }
           } catch (e) {
+            if (e instanceof UsageAccountingError) throw e
             const msg = e instanceof Error ? e.message : String(e)
             const durationMs = Math.round(performance.now() - nodeStartedAt)
             if (isNetworkishError(e)) {
@@ -792,16 +795,6 @@ export class AgentExecutor {
           }
 
           this.hooks.onNodeLog?.(n.id, `正在分析 ${sources.length} 篇相关论文（本轮新增 ${out.total} 条）…`)
-          const resultChars = (out.results ?? []).reduce(
-            (sum, hit) => sum + (hit.title?.length ?? 0) + (hit.snippet?.length ?? 0),
-            0
-          )
-          recordSearchUsageAsync(
-            this.deps,
-            out.provider === "serper" ? "serper" : "tavily",
-            queryList.join(" | "),
-            resultChars
-          )
           this.pushResearchIntoSessionContext(out, citationsMarkdown, n.id)
           this.hooks.onNodeLog?.(
             n.id,
@@ -979,7 +972,7 @@ export class AgentExecutor {
         results.push(reasoningResult)
         continue
       } catch (e) {
-        if (e instanceof JobCheckpointWriteError || this.deps.signal?.aborted) throw e
+        if (e instanceof JobCheckpointWriteError || e instanceof UsageAccountingError || this.deps.signal?.aborted) throw e
         const msg = e instanceof Error ? e.message : String(e)
         const durationMs = Math.round(performance.now() - nodeStartedAt)
         logLlmCallFailure(`run: node ${n.id} (${n.type})`, e)

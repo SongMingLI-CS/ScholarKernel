@@ -149,7 +149,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number) {
 
     stopMonitor = createJobMonitor(isCurrentAttempt, active)
     const result = await runAgentOnServer({
-      userId: job.userId, jobId: id, interventionSessionId: id,
+      userId: job.userId, jobId: id, executionAttempt: attempt, interventionSessionId: id,
       userInput: job.input, activeProvider: { ...provider, ...(upstream ? { baseUrl: upstream } : {}) },
       runtimeKeys, allowLocalFileAccess: false,
       chatHistory: run.chatHistory, inference: run.inference, planRetryMessage: run.planRetryMessage, signal,

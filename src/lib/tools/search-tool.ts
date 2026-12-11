@@ -1,3 +1,4 @@
+import { UsageAccountingError } from "@/lib/billing/token-usage-bridge"
 import { tool, zodSchema } from "ai"
 import { z } from "zod"
 
@@ -359,6 +360,7 @@ export function createAcademicSearchTool(input: {
   tavilyApiKey?: string
   serperApiKey?: string
   onLog?: (line: string) => void
+  onUsage?: (provider: AcademicSearchProvider, query: string, resultChars: number) => void | Promise<void>
 }) {
   return tool({
     description:
@@ -399,8 +401,12 @@ export function createAcademicSearchTool(input: {
           (queryList.length > 1 ? ` · ${queryList.length} 路并行` : "")
       )
 
-      const runOne = async (q: string) =>
-        provider === "tavily" ? await tavilySearch(tavilyKey!, q, n) : await serperSearch(serperKey!, q, n)
+      const runOne = async (q: string) => {
+        const hits = provider === "tavily" ? await tavilySearch(tavilyKey!, q, n) : await serperSearch(serperKey!, q, n)
+        const resultChars = hits.reduce((sum, hit) => sum + (hit.title?.length ?? 0) + (hit.snippet?.length ?? 0), 0)
+        await input.onUsage?.(provider, q, resultChars)
+        return hits
+      }
 
       // 多路并行检索（Planner 对宽泛主题会给 1–4 组 query）。这里不能用 Promise.all：
       // 只要一路 429/超时，已经成功的那几路结果就会一起被丢弃，整轮检索直接失败。
@@ -410,7 +416,10 @@ export function createAcademicSearchTool(input: {
       const failureReasons: unknown[] = []
       for (const item of settled) {
         if (item.status === "fulfilled") okBatches.push(item.value)
-        else failureReasons.push(item.reason)
+        else {
+          if (item.reason instanceof UsageAccountingError) throw item.reason
+          failureReasons.push(item.reason)
+        }
       }
       if (okBatches.length === 0) {
         throw failureReasons[0] ?? new Error("MissingSearchApiKey")

@@ -47,7 +47,7 @@ const PUBLIC_ROUTES = new Set([
   "app/api/auth/logout/route.ts",
 ])
 
-const AUTH_CALL_RE = /resolveUserIdFromRequest|checkProxyAuth|isAuthEnabled|timingSafeEqual/
+const AUTH_CALL_RE = /resolveUserIdFromRequest|checkProxyAuth|isAuthEnabled|timingSafeEqual|verifyStripeWebhook/
 
 describe("不变量 1：每个 API 路由自带鉴权，或显式列入公开白名单", () => {
   it("没有遗漏的路由", () => {

@@ -77,11 +77,7 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
     },
     deps.signal,
     {
-      onStreamComplete: ({ ttftMs }) => {
-        void streamed.usage.then((usage) => {
-          recordLlmUsageAsync(deps, normalizeModelId(active.providerId, active.model), usage, ttftMs)
-        })
-      },
+      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, normalizeModelId(active.providerId, active.model), usage, ttftMs),
     }
   )
 }

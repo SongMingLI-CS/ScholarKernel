@@ -17,10 +17,10 @@ vi.mock("@/lib/agent-server-run", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     userBilling: {
-      upsert: vi.fn(async ({ where, create }: { where: { userId: string }; create: { userId: string; tokenQuota: number } }) => ({
+      findUnique: vi.fn(async ({ where }: { where: { userId: string } }) => ({
         userId: where.userId,
         tokenUsed: 0,
-        tokenQuota: create.tokenQuota,
+        tokenQuota: 500_000,
         totalSpent: 0,
         updatedAt: new Date(),
       })),

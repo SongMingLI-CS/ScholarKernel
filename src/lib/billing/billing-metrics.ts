@@ -10,13 +10,7 @@ export type RecentJobMetric = {
   createdAt: string
 }
 
-export type BillingMetricsPayload = {
-  tokenQuota: number
-  tokenUsed: number
-  totalSpent: number
-  remaining: number
-  usagePercent: number
-  quotaExceeded: boolean
+export type BillingMetricsPayload = Awaited<ReturnType<typeof getBillingSnapshot>> & {
   recentJobs: RecentJobMetric[]
 }
 

@@ -11,6 +11,12 @@ import {
 } from "@/lib/middleware-auth"
 
 describe("middleware-auth", () => {
+  it("lets only the exact Stripe webhook reach signature authentication", () => {
+    expect(isProtectedApiPath("/api/billing/webhooks/stripe")).toBe(false)
+    expect(isProtectedApiPath("/api/billing/webhooks/stripe/extra")).toBe(true)
+    expect(isProtectedApiPath("/api/billing/checkout")).toBe(true)
+  })
+
   it("classifies public auth and health routes", () => {
     expect(isPublicPath("/api/auth/session")).toBe(true)
     expect(isPublicPath("/api/auth/login")).toBe(true)

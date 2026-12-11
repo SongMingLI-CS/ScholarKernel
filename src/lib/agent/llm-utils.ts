@@ -1,3 +1,4 @@
+import { extractUsageCounts, recordLlmUsageAsync, UsageAccountingError, type UsageCountsInput } from "@/lib/billing/token-usage-bridge"
 import { generateText, Output, streamText } from "ai"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { createOpenAI } from "@ai-sdk/openai"
@@ -103,14 +104,22 @@ export async function consumeStreamTextOutput(
   onAccumulated: (acc: string) => void,
   signal?: AbortSignal,
   options?: {
-    onStreamComplete?: (ctx: { ttftMs: number | null }) => void
+    onStreamComplete?: (ctx: { ttftMs: number | null; usage?: UsageCountsInput }) => void | Promise<void>
   }
 ): Promise<string> {
   let acc = ""
   let ttftMs: number | null = null
+  let finalUsage: UsageCountsInput | undefined
+  const observed = { inputTokens: 0, outputTokens: 0 }
   const streamStartedAt = performance.now()
   try {
     for await (const part of streamed.fullStream) {
+      if (part.type === "finish") finalUsage = part.totalUsage
+      if (part.type === "finish-step") {
+        const usage = extractUsageCounts(part.usage)
+        observed.inputTokens += usage.inputTokens
+        observed.outputTokens += usage.outputTokens
+      }
       assertNotAborted(signal)
       try {
         if (part.type === "text-delta" || part.type === "reasoning-delta") {
@@ -131,6 +140,7 @@ export async function consumeStreamTextOutput(
     }
   } catch (e) {
     logLlmCallFailure("consumeStreamTextOutput: fullStream failed", e)
+    await options?.onStreamComplete?.({ ttftMs, usage: finalUsage ?? observed })
     throw e
   }
 
@@ -152,7 +162,10 @@ export async function consumeStreamTextOutput(
     // stream already consumed
   }
 
-  options?.onStreamComplete?.({ ttftMs })
+  if (options?.onStreamComplete) {
+    const usage = finalUsage ?? await Promise.resolve(streamed.totalUsage ?? streamed.usage).catch(() => observed)
+    await options.onStreamComplete({ ttftMs, usage: usage ?? observed })
+  }
 
   return acc
 }
@@ -509,7 +522,7 @@ export async function rewriteResearchSearchQuery(
         deps.inference?.contextLimit
       ).slice(-8)
 
-      const { text } = await generateText({
+      const { text, totalUsage, usage } = await generateText({
         model,
         ...llmCallSettings(deps.signal),
         temperature: 0.1,
@@ -534,6 +547,7 @@ export async function rewriteResearchSearchQuery(
         ],
       })
 
+      await recordLlmUsageAsync(deps, "deepseek-chat", totalUsage ?? usage)
       const rewritten = text
         .trim()
         .replace(/^["'`]+|["'`]+$/g, "")
@@ -544,6 +558,7 @@ export async function rewriteResearchSearchQuery(
         return rewritten
       }
     } catch (e) {
+      if (e instanceof UsageAccountingError) throw e
       logLlmCallFailure("query rewrite, falling back to rules", e)
     }
   }
