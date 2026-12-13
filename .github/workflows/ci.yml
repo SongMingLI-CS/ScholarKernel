@@ -50,11 +50,31 @@ jobs:
         run: npm run db:migrate
 
       - name: Unit and integration tests
-        run: npm test
+        run: npm test -- --exclude src/lib/auth/__tests__/tenant-roles-postgres.test.ts
         env:
           SCHOLAR_TEST_JOB_DB: "1"
           SCHOLAR_TEST_REDIS_URL: redis://127.0.0.1:6379/5
           SCHOLAR_TEST_AGENT_REDIS_URL: redis://127.0.0.1:6379/3
+
+      - name: Verify tenant isolation with unprivileged runtime roles
+        env:
+          SCHOLAR_TEST_RLS: "1"
+        run: |
+          set -euo pipefail
+          web_pw=$(openssl rand -hex 20)
+          worker_pw=$(openssl rand -hex 20)
+          echo "::add-mask::$web_pw"
+          echo "::add-mask::$worker_pw"
+          psql -X -v ON_ERROR_STOP=1 "$DIRECT_URL" <<SQL
+          CREATE ROLE sk_web LOGIN PASSWORD '$web_pw';
+          CREATE ROLE sk_worker LOGIN PASSWORD '$worker_pw';
+          SQL
+          psql -X -v ON_ERROR_STOP=1 -v app_role=sk_web -v worker_role=sk_worker \
+            -f scripts/provision-roles.sql "$DIRECT_URL"
+          unset DIRECT_URL MIGRATION_DATABASE_URL
+          export DATABASE_URL="postgresql://sk_web:$web_pw@localhost:5432/testdb"
+          export WORKER_DATABASE_URL="postgresql://sk_worker:$worker_pw@localhost:5432/testdb"
+          npm test -- src/lib/auth/__tests__/tenant-roles-postgres.test.ts
 
       - name: Academic regression gate
         run: npm run eval
