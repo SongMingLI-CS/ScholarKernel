@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { appPath } from "@/lib/app-path"
 import { rerankAcademicHits } from "@/lib/document/rerank-gateway"
+import { extractComparison, type Comparison, type ComparisonPassage } from "./comparison"
 import { traced } from "@/lib/trace"
 
 export function reciprocalRankFusion(lists: string[][]) {
@@ -61,11 +62,12 @@ type Candidate = {
 }
 
 export type LibraryHit = {
+  comparison?: Comparison
   source_id: string; title: string; url: string; snippet: string; doi?: string; arxivId?: string
   sectionTitle: string | null; page: number | null; bbox: number[] | null; documentId: string; chunkId: string
 }
 
-export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number }): Promise<LibraryHit[]> {
+export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean }): Promise<LibraryHit[]> {
   const { userId, projectId, query } = input
   const limit = Math.max(1, Math.min(100, input.limit ?? 8))
   const recall = Math.max(40, limit * 4)
@@ -100,8 +102,17 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
       rows.filter(r => r.channel === channel).map(r => r.id)))
     // Keep the strongest passage for each paper so one long PDF cannot crowd out the rest of a review.
     const byPaper = new Map<string, LibraryHit>()
+    const evidence = new Map<string, ComparisonPassage[]>()
     for (const id of ranked) {
       const row = index.get(id)!
+      // Reuse already scoped retrieval candidates, never send extra passages to the reranker or agent.
+      if (input.includeComparison) {
+        const passages = evidence.get(row.documentId) ?? []
+        if (passages.length < 8) passages.push({
+          chunkId: id, page: row.page, sectionTitle: row.sectionTitle, text: row.text,
+        })
+        evidence.set(row.documentId, passages)
+      }
       if (byPaper.has(row.documentId)) continue
       byPaper.set(row.documentId, {
         title: row.title, snippet: row.text, source_id: String(byPaper.size + 1), chunkId: id,
@@ -114,6 +125,10 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
     const result = await rerankAcademicHits(query, candidates, { finalTopK: limit, recallLimit: recall })
     span.setAttribute("provider", result.rerankProvider)
     const byUrl = new Map(candidates.map(hit => [hit.url, hit]))
-    return result.hits.map(hit => ({ ...byUrl.get(hit.url)!, source_id: hit.source_id }))
+    return result.hits.map(hit => {
+      const paper = byUrl.get(hit.url)!
+      const passages = evidence.get(paper.documentId)
+      return { ...paper, source_id: hit.source_id, ...(passages && { comparison: extractComparison(passages) }) }
+    })
   })
 }

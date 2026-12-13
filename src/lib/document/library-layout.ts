@@ -7,7 +7,7 @@ import { parseLayoutAwareDocument } from "./layout-aware-parser"
 
 type Passage = { text: string; sectionTitle: string; page: number; bbox?: number[] }
 
-async function pdfPassages(buffer: Buffer) {
+export async function pdfPassages(buffer: Buffer) {
   const { getDocument, Util } = await import("pdfjs-dist/legacy/build/pdf.mjs")
   const loading = getDocument({ data: new Uint8Array(buffer), verbosity: 0 })
   const passages: Passage[] = []

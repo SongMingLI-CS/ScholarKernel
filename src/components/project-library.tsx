@@ -5,7 +5,7 @@ import { useLibrary } from "@/store/library"
 import { apiFetch } from "@/lib/api-fetch"
 import { appPath } from "@/lib/app-path"
 import type { LibraryHit } from "@/lib/retrieval/hybrid-search"
-import { comparisonTable } from "@/lib/retrieval/comparison"
+import { comparisonFields, comparisonLabels, comparisonTable, quoteLocation } from "@/lib/retrieval/comparison"
 import { Button } from "./ui/button"
 
 type Project = { id: string; name: string }
@@ -94,7 +94,7 @@ export function ProjectLibrary() {
   return <>
     <Button variant="outline" className="h-11" onClick={() => { setOpen(true); void perform(refresh) }}>{projectId ? "项目已选" : "文献库"}</Button>
     {open && <aside className="fixed inset-y-0 right-0 z-[90] w-full max-w-lg space-y-4 overflow-auto border-l bg-background p-5 text-sm shadow-xl">
-      <div className="flex items-center justify-between"><strong>{preview ? "原文定位" : "项目文献库"}</strong>
+      <div className="flex items-center justify-between">{preview && <Button variant="outline" onClick={() => setPreview("")}>返回文献库</Button>}<strong>{preview ? "原文定位" : "项目文献库"}</strong>
         <Button variant="outline" onClick={() => { setOpen(false); setPreview("") }}>关闭</Button></div>
       {preview ? <Passage key={preview} url={preview} /> : <>
         <div className="flex gap-2"><select className="min-w-0 flex-1 rounded border bg-background p-2" value={projectId ?? ""} onChange={e => select(e.target.value || undefined)}>
@@ -123,7 +123,7 @@ export function ProjectLibrary() {
           <form className="flex gap-2" onSubmit={e => {
             e.preventDefault()
             void perform(async () => {
-              const { hits } = await post<{ hits: LibraryHit[] }>("search", { projectId, query, limit: 60 })
+              const { hits } = await post<{ hits: LibraryHit[] }>("search", { projectId, query, limit: 60, includeComparison: true })
               setResults(hits)
               if (!hits.length) setNotice("暂无已索引的文献。")
             })
@@ -135,12 +135,33 @@ export function ProjectLibrary() {
             <span>共 {results.length} 篇文献</span>
             <Button variant="outline" onClick={() => perform(async () => {
               await navigator.clipboard.writeText(comparisonTable(results))
-              setNotice("已复制 Markdown 对比表，含原文摘录、页码与章节。")
+              setNotice("已复制 Markdown 对比表，含方法、数据集、指标、局限和原文位置。")
             })}>复制方法对比表</Button>
           </div>}
-          {results.map(hit => <button key={hit.chunkId} className="block text-left" onClick={() => setPreview(hit.url)}>
-            <strong>[{hit.source_id}] {hit.title}</strong><span className="line-clamp-3">{hit.snippet}</span>
-          </button>)}
+          {results.length > 0 && <p className="text-xs text-muted-foreground">
+            方法对比仅摘录各文献召回的前 8 个片段，不代表全文结论。点击字段可核对原文；未检出不等于论文未报告。
+          </p>}
+          {results.map(hit => <article key={hit.chunkId} className="space-y-2 break-words border-t pt-3">
+            <button className="block text-left" onClick={() => setPreview(hit.url)}>
+              <strong>[{hit.source_id}] {hit.title}</strong><span className="line-clamp-3">{hit.snippet}</span>
+            </button>
+            <details>
+              <summary className="cursor-pointer text-primary">对比字段与原文证据</summary>
+              <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-2">
+                {comparisonFields.map(key => {
+                  const quote = hit.comparison?.[key]
+                  return <div className="contents" key={key}>
+                    <dt className="font-medium">{comparisonLabels[key]}</dt>
+                    <dd>{quote ? <button type="button" className="block w-full text-left hover:underline"
+                      onClick={() => setPreview(appPath("/api/documents/" + encodeURIComponent(hit.documentId) +
+                        "/preview?chunkId=" + encodeURIComponent(quote.chunkId)))}>
+                      {quote.text}<span className="block text-xs text-muted-foreground">{quoteLocation(quote) || "查看原文"}</span>
+                    </button> : "未检出"}</dd>
+                  </div>
+                })}
+              </dl>
+            </details>
+          </article>)}
         </>}
         <p role="status">{busy ? "处理中…" : notice}</p>
       </>}
