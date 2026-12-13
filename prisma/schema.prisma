@@ -140,6 +140,8 @@ model AgentJob {
   provider     Json?
   checkpoint   Json?
   result       Json?
+  /// Redacted internal handoff. Never expose as a result until settlement commits.
+  pendingResult Json?
   /// @deprecated 与 errorMessage 同步；新写入请用 errorMessage
   error        String?
   errorMessage String?        @db.Text
