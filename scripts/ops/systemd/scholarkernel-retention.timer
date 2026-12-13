@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ScholarKernel retention daily and catch up after downtime
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

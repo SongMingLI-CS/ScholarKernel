@@ -1,3 +1,4 @@
+import type { WorkflowCheckpoint } from "@/lib/agent/job-step-checkpoint"
 import type { HumanInterventionDecision, InterventionPendingEvent } from "@/lib/agent/human-intervention-gate"
 import type { RecordTokenUsageInput } from "@/lib/billing/token-usage-bridge"
 import type { PeerReviewCheckpointData } from "@/lib/agent/peer-review-checkpoint"
@@ -36,9 +37,10 @@ export type AgentExecutorDeps = {
   userId?: string
   jobId?: string
   /** 异步写入 Token 审计；由 agent-server-run 注入 */
-  recordTokenUsage?: (input: RecordTokenUsageInput) => void
+  recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void>
   /** 人类介入会话键（客户端 runId 或服务端 jobId） */
   interventionSessionId?: string
+  checkpoint?: WorkflowCheckpoint
   peerReviewCheckpoint?: PeerReviewCheckpointData | null
   onPeerReviewCheckpoint?: (
     patch: Partial<PeerReviewCheckpointData> & { markComplete?: PeerReviewCheckpointData["completedStages"][number] }
@@ -53,6 +55,9 @@ export type AgentExecutorDeps = {
     serper?: string
   }
   getRuntimeKeys?: () => AgentExecutorDeps["runtimeKeys"] | null | undefined
+  routeModel?: ReturnType<typeof import("@/lib/llm/model-router").createModelPolicy>
+  scholarlySearch?: (query: string, limit: number) => Promise<AcademicSearchHit[]>
+  projectSources?: AcademicSearchHit[]
   search?: { tavilyApiKey?: string; serperApiKey?: string }
   inference?: { temperature?: number; maxTokens?: number; contextLimit?: number }
   sourceApiBase?: string

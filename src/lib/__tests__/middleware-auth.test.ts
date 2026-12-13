@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   MIDDLEWARE_MATCHER,
   isAuthRequiredInMiddleware,
+  isAuthEnabledInMiddleware,
   isProtectedApiPath,
   isProtectedPagePath,
   isPublicPath,
@@ -10,6 +11,12 @@ import {
 } from "@/lib/middleware-auth"
 
 describe("middleware-auth", () => {
+  it("lets only the exact Stripe webhook reach signature authentication", () => {
+    expect(isProtectedApiPath("/api/billing/webhooks/stripe")).toBe(false)
+    expect(isProtectedApiPath("/api/billing/webhooks/stripe/extra")).toBe(true)
+    expect(isProtectedApiPath("/api/billing/checkout")).toBe(true)
+  })
+
   it("classifies public auth and health routes", () => {
     expect(isPublicPath("/api/auth/session")).toBe(true)
     expect(isPublicPath("/api/auth/login")).toBe(true)
@@ -54,12 +61,20 @@ describe("middleware-auth", () => {
     expect(isAuthRequiredInMiddleware("/api/source", "")).toBe(false)
   })
 
+  it("requires a session in Hosted mode and keeps the exact Learning Studio bearer endpoint reachable", () => {
+    expect(isAuthEnabledInMiddleware({ NODE_ENV: "test", SCHOLAR_HOSTED_MODE: "1" })).toBe(true)
+    expect(isProtectedApiPath("/api/integrations/learning-studio")).toBe(false)
+    expect(isProtectedApiPath("/api/integrations/learning-studio/other")).toBe(true)
+  })
+
   it("returns standard unauthorized JSON shape", () => {
     expect(unauthorizedJsonBody).toEqual({ error: "Unauthorized", status: 401 })
   })
 
-  it("matcher only lists protected API and workspace paths", () => {
+  it("matcher covers public HTML for nonces and protected API and workspace paths", () => {
     expect(MIDDLEWARE_MATCHER).toEqual([
+      "/",
+      "/login",
       "/api/:path*",
       "/dashboard",
       "/dashboard/:path*",

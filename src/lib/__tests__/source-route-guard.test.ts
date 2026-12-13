@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -93,7 +93,7 @@ describe("resolveSourceFilePath", () => {
 
   it("可读文件返回绝对路径", () => {
     const abs = resolveSourceFilePath(root, "src/ok.ts")
-    expect(abs).toBe(path.join(root, "src", "ok.ts"))
+    expect(abs).toBe(realpathSync(path.join(root, "src", "ok.ts")))
   })
 
   it(".env 取不到路径", () => {

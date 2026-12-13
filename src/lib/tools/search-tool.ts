@@ -1,3 +1,5 @@
+import { isProjectPreview } from "./citation-verifier"
+import { UsageAccountingError } from "@/lib/billing/token-usage-bridge"
 import { tool, zodSchema } from "ai"
 import { z } from "zod"
 
@@ -16,6 +18,13 @@ import {
 export type AcademicSearchProvider = "tavily" | "serper"
 
 export type AcademicSearchHit = {
+  doi?: string
+  arxivId?: string
+  authors?: string[]
+  year?: number
+  venue?: string
+  citationCount?: number
+  bibtex?: string
   /**
    * 稳定引用 ID：用于把观点中的 [1][2] 映射到 References。
    * 约定：source_id 与 synthesizeCitationsMarkdown 的编号一致（1-based）。
@@ -29,7 +38,7 @@ export type AcademicSearchHit = {
 }
 
 export type AcademicSearchResponse = {
-  provider: AcademicSearchProvider
+  provider: AcademicSearchProvider | "scholarly"
   query: string
   academicOnly: boolean
   total: number
@@ -162,15 +171,13 @@ export function resolveSearchApiKeys(injected?: {
   const tavilyApiKey = pickSearchKey(
     injected?.tavilyApiKey,
     fromStore.tavily,
-    safeEnv("TAVILY_API_KEY"),
-    safeEnv("NEXT_PUBLIC_TAVILY_API_KEY")
+    safeEnv("TAVILY_API_KEY")
   )
 
   const serperApiKey = pickSearchKey(
     injected?.serperApiKey,
     fromStore.serper,
-    safeEnv("SERPER_API_KEY"),
-    safeEnv("NEXT_PUBLIC_SERPER_API_KEY")
+    safeEnv("SERPER_API_KEY")
   )
 
   return { tavilyApiKey, serperApiKey }
@@ -356,9 +363,11 @@ async function serperSearch(apiKey: string, query: string, maxResults: number): 
 }
 
 export function createAcademicSearchTool(input: {
+  scholarlySearch?: (query: string, limit: number) => Promise<AcademicSearchHit[]>
   tavilyApiKey?: string
   serperApiKey?: string
   onLog?: (line: string) => void
+  onUsage?: (provider: AcademicSearchProvider, query: string, resultChars: number) => void | Promise<void>
 }) {
   return tool({
     description:
@@ -380,37 +389,33 @@ export function createAcademicSearchTool(input: {
         serperApiKey: input.serperApiKey,
       })
 
-      const provider: AcademicSearchProvider | null = tavilyKey ? "tavily" : serperKey ? "serper" : null
-      if (!provider) {
-        console.error("❌ 致命错误: Tavily/Serper API Key 彻底丢失")
-        throw new Error("MissingSearchApiKey")
+      const provider = tavilyKey ? "tavily" : serperKey ? "serper" : "scholarly"
+      if (provider === "scholarly" && !input.scholarlySearch) throw new Error("MissingSearchApiKey")
+      input.onLog?.("检索学术文献…")
+      const runOne = async (q: string) => {
+        if (provider === "scholarly") return input.scholarlySearch!(q, n)
+        const hits = provider === "tavily" ? await tavilySearch(tavilyKey, q, n) : await serperSearch(serperKey, q, n)
+        const resultChars = hits.reduce((sum, hit) => sum + (hit.title?.length ?? 0) + (hit.snippet?.length ?? 0), 0)
+        await input.onUsage?.(provider, q, resultChars)
+        return hits
       }
-
-      if (provider === "tavily") {
-        console.log("✅ 成功拿到 Tavily Key，长度为:", tavilyKey.length)
-        input.onLog?.(`[Key] Tavily 已就绪（${tavilyKey.length} chars）`)
-      } else {
-        console.log("✅ 成功拿到 Serper Key，长度为:", serperKey.length)
-        input.onLog?.(`[Key] Serper 已就绪（${serperKey.length} chars）`)
-      }
-
-      input.onLog?.(
-        `正在检索：${provider === "tavily" ? "Tavily (advanced)" : "Serper/Google"}…` +
-          (queryList.length > 1 ? ` · ${queryList.length} 路并行` : "")
-      )
-
-      const runOne = async (q: string) =>
-        provider === "tavily" ? await tavilySearch(tavilyKey!, q, n) : await serperSearch(serperKey!, q, n)
 
       // 多路并行检索（Planner 对宽泛主题会给 1–4 组 query）。这里不能用 Promise.all：
       // 只要一路 429/超时，已经成功的那几路结果就会一起被丢弃，整轮检索直接失败。
       // 改为 allSettled，仅在全部路都失败时才向外抛错。
-      const settled = await Promise.allSettled(queryList.map(runOne))
+      const requests = queryList.map(runOne)
+      if (input.scholarlySearch && provider !== "scholarly") {
+        requests.unshift(input.scholarlySearch(queryList[0] ?? query, n))
+      }
+      const settled = await Promise.allSettled(requests)
       const okBatches: AcademicSearchHit[][] = []
       const failureReasons: unknown[] = []
       for (const item of settled) {
         if (item.status === "fulfilled") okBatches.push(item.value)
-        else failureReasons.push(item.reason)
+        else {
+          if (item.reason instanceof UsageAccountingError) throw item.reason
+          failureReasons.push(item.reason)
+        }
       }
       if (okBatches.length === 0) {
         throw failureReasons[0] ?? new Error("MissingSearchApiKey")
@@ -427,7 +432,9 @@ export function createAcademicSearchTool(input: {
       }
       const raw = mergeAcademicSearchHits([], okBatches.flat())
 
-      const filtered0 = wantAcademicOnly ? filterAcademicOnly(raw) : raw
+      const filtered0 = wantAcademicOnly
+        ? raw.filter(hit => hit.bibtex || filterAcademicOnly([hit]).length)
+        : raw
 
       const rerankQuery = queryList[0] ?? query
       const wantRerank = (rerankTopK ?? RERANK_FINAL_TOP_K) > 0 && filtered0.length > 0
@@ -510,7 +517,7 @@ export function synthesizeCitationsMarkdown(results: AcademicSearchHit[], title 
     const yearMatch = r.publishedAt?.match(/\b(19|20)\d{2}\b/)
     const year = yearMatch ? ` (${yearMatch[0]})` : r.publishedAt ? ` (${r.publishedAt})` : ""
     const label = r.title.replace(/([\\[\]])/g, "\\$1")
-    const url = /^https?:\/\//i.test(r.url) ? r.url.replace(/\(/g, "%28").replace(/\)/g, "%29") : ""
+    const url = /^https?:\/\//i.test(r.url) || isProjectPreview(r.url) ? r.url.replace(/\(/g, "%28").replace(/\)/g, "%29") : ""
     return `- [${sid}] ${url ? `[${label}](${url})` : label}${year}`
   })
   return {

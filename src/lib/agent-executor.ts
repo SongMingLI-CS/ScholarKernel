@@ -1,8 +1,10 @@
+import { trace } from "@opentelemetry/api"
+import { projectEvidence } from "@/lib/retrieval/project-context"
+import { linkProjectCitations, verifyCitations } from "@/lib/tools/citation-verifier"
 import { generateText, tool, zodSchema, type ToolSet } from "ai"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { createOpenAI } from "@ai-sdk/openai"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
-import { createOllama } from "ai-sdk-ollama"
 import { z } from "zod"
 import { normalizeReferenceSections } from "./reference-sections"
 import {
@@ -22,9 +24,10 @@ import {
 import { createFileTool } from "@/lib/tools/file-tool"
 import { isAbortError } from "@/lib/run-abort"
 import { streamDirectChat } from "@/lib/agent/direct-chat"
+import { JobAwaitingApproval, JobCheckpointWriteError, workflowStepKey } from "@/lib/agent/job-step-checkpoint"
 import { executePeerReviewGroup, isPeerReviewGroupStart, collectPeerReviewGroup } from "@/lib/agent/peer-review-runner"
 import { executeReasoningNode } from "@/lib/agent/reasoning-runner"
-import type { AgentExecutorDeps, AgentExecutorHooks, ChatHistoryEntry, LlmHistoryMessage } from "@/lib/agent/executor-types"
+import type { AgentExecutorDeps, AgentExecutorHooks, ChatHistoryEntry, LlmHistoryMessage, SubtaskResult } from "@/lib/agent/executor-types"
 export type { AgentExecutorDeps, AgentExecutorHooks, ChatHistoryEntry, LlmHistoryMessage } from "@/lib/agent/executor-types"
 import {
   ACADEMIC_OUTPUT_DISCIPLINE,
@@ -52,7 +55,6 @@ import {
   clampTextByChars,
   createPlanningFetch,
   extractLlmHistory,
-  formatPlanCrashDetail,
   formatResearchResultsForSessionContext,
   generatePlanTextWithStructuredFallback,
   isBrowser,
@@ -60,6 +62,7 @@ import {
   isReadFileNotFoundError,
   keyForActiveProvider,
   llmCallSettings,
+  buildGenModelForActiveProvider,
   logLlmCallFailure,
   normalizeModelId,
   normalizeOpenAICompatBaseUrlWithProxy,
@@ -70,7 +73,7 @@ import {
   trimHistoryToContextLimit,
   type GenModel,
 } from "@/lib/agent/llm-utils"
-import { recordLlmUsageAsync, recordSearchUsageAsync } from "@/lib/billing/token-usage-bridge"
+import { recordLlmUsageAsync, recordSearchUsageAsync, UsageAccountingError } from "@/lib/billing/token-usage-bridge"
 export {
   buildChatHistoryForExecutor,
   extractLlmHistory,
@@ -263,7 +266,8 @@ export class AgentExecutor {
         baseURL: normalizeOpenAICompatBaseUrlWithProxy(planBaseForDs, "deepseek_openai_compat"),
         fetch: planningFetch,
       })
-      const model = openai.chat(planModel)
+      const base = openai.chat(planModel)
+      const model = this.deps.routeModel?.("planner", base) ?? base
       const planResult = await generatePlanTextWithStructuredFallback({
         context: "plan: DeepSeek",
         model,
@@ -283,7 +287,8 @@ export class AgentExecutor {
 
       if (active.providerId === "anthropic") {
         const provider = createAnthropic({ apiKey, baseURL: active.baseUrl, fetch: planningFetch })
-        const model = provider(normalizeModelId(active.providerId, active.model))
+        const base = provider(normalizeModelId(active.providerId, active.model))
+        const model = this.deps.routeModel?.("planner", base) ?? base
         planGen = await generateText({
           model,
           system: `${sysTextArray}\n\n${providerSelfIntro(active)}`,
@@ -293,7 +298,8 @@ export class AgentExecutor {
         })
       } else if (active.providerId === "google") {
         const provider = createGoogleGenerativeAI({ apiKey, baseURL: active.baseUrl, fetch: planningFetch })
-        const model = provider(normalizeModelId(active.providerId, active.model))
+        const base = provider(normalizeModelId(active.providerId, active.model))
+        const model = this.deps.routeModel?.("planner", base) ?? base
         planGen = await generateText({
           model,
           system: `${sysTextArray}\n\n${providerSelfIntro(active)}`,
@@ -307,7 +313,8 @@ export class AgentExecutor {
           baseURL: normalizeOpenAICompatBaseUrlWithProxy(active.baseUrl, active.providerId),
           fetch: planningFetch,
         })
-        const model = provider.chat(normalizeModelId(active.providerId, active.model))
+        const base = provider.chat(normalizeModelId(active.providerId, active.model))
+        const model = this.deps.routeModel?.("planner", base) ?? base
         const planResult = await generatePlanTextWithStructuredFallback({
           context: "plan: active cloud",
           model,
@@ -327,16 +334,12 @@ export class AgentExecutor {
     }
 
     const content = planGen.text ?? ""
-    console.log("🔥🔥🔥 RAW_LLM_OUTPUT:", content)
-    if (usesStructuredJson && planGen.output != null) {
-      console.log("🔥🔥🔥 RAW_LLM_OUTPUT (structured):", planGen.output)
-    }
 
     const planModelUsed =
       dsKey
         ? "deepseek-chat"
         : normalizeModelId(active.providerId, active.model)
-    recordLlmUsageAsync(this.deps, planModelUsed, planGen.usage)
+    await recordLlmUsageAsync(this.deps, planGen.response?.modelId || planModelUsed, planGen.totalUsage ?? planGen.usage)
 
     const list = usesStructuredJson
       ? parseAndValidateTaskList(planGen.text, planGen.output as unknown)
@@ -410,9 +413,8 @@ export class AgentExecutor {
     this.hooks.onWorkflowPlanned?.(nodes)
     return nodes
     } catch (error) {
-      if (isAbortError(error)) throw error
-      console.error("🔥🔥🔥 PLAN_CRASH_REASON:", error)
-      console.error("🔥 PLAN_CRASH_DETAIL:", formatPlanCrashDetail(error))
+      if (isAbortError(error) || error instanceof UsageAccountingError) throw error
+      logLlmCallFailure("workflow planning", error)
       const history = this.deps.getChatHistory?.() ?? []
       const fallbackQuery = buildFallbackSearchQuery(userInput, history)
       const crashNodes: WorkflowNode[] = needsResearchIntent(userInput)
@@ -474,8 +476,7 @@ export class AgentExecutor {
           (path && this.deps.sourceApiBase ? await readSourceText(this.deps.sourceApiBase, path) : null)
         if (!src) throw new Error("MissingSourceContent")
 
-        const provider = createOllama({ baseURL: this.deps.activeProvider.baseUrl })
-        const model = provider(this.deps.activeProvider.model)
+        const model = buildGenModelForActiveProvider(this.deps.activeProvider, undefined, undefined, this.deps.signal)
         const auditModel = this.deps.activeProvider.model
         const auditGen = await generateText({
           model,
@@ -496,7 +497,7 @@ export class AgentExecutor {
             clampTextByChars(src, inf.contextLimit),
           ].join("\n"),
         })
-        recordLlmUsageAsync(this.deps, auditModel, auditGen.usage)
+        await recordLlmUsageAsync(this.deps, auditModel, auditGen.totalUsage ?? auditGen.usage)
         return { ok: true, path, focus, report: auditGen.text }
       },
     })
@@ -544,14 +545,16 @@ export class AgentExecutor {
           ].join("\n"),
           prompt: [`Topic: ${topic}`, constraints ? `Constraints: ${constraints}` : ""].filter(Boolean).join("\n"),
         })
-        recordLlmUsageAsync(this.deps, normalizedModel, reviewGen.usage)
+        await recordLlmUsageAsync(this.deps, normalizedModel, reviewGen.totalUsage ?? reviewGen.usage)
 
         return { ok: true, provider: active.providerId, review: reviewGen.text }
       },
     })
 
     const academicSearch = createAcademicSearchTool({
+      scholarlySearch: this.deps.scholarlySearch,
       ...this.effectiveSearchKeys(),
+      onUsage: (provider, query, chars) => recordSearchUsageAsync(this.deps, provider, query, chars),
     })
 
     const readLocalFile = this.deps.localFileTool ?? createFileTool()
@@ -577,17 +580,45 @@ export class AgentExecutor {
     userInput: string,
     options?: { planRetryMessage?: string }
   ): Promise<{ final: string; nodes: WorkflowNode[]; sources: AcademicSearchHit[] }> {
-    console.log("🚀 Agent 收到输入:", userInput)
+    const checkpoint = this.deps.checkpoint
+    if (!this.deps.projectSources?.length && isDirectChatInput(userInput)) {
+      const step = { stepKey: "direct_chat", nodeType: "direct_chat" }
+      const cached = checkpoint?.completed.get(step.stepKey)
+      if (typeof cached === "string") {
+        this.hooks.onDirectChatStart?.()
+        this.hooks.onDirectChatStream?.(cached)
+        return { final: cached, nodes: [], sources: [] }
+      }
 
-    if (isDirectChatInput(userInput)) {
-      console.log("💬 走普通对话路由")
-      const final = await this.runDirectChat(userInput)
+      await checkpoint?.save({ ...step, status: "running" })
+      let final: string
+      try {
+        final = await this.runDirectChat(userInput)
+        const report = verifyCitations(final, [])
+        if (report.unsupported.length) final += "\n\n🔴 引文未核实 · " + report.unsupported.slice(0, 20).join("、")
+      } catch (error) {
+        if (!this.deps.signal?.aborted) await checkpoint?.save({ ...step, status: "error", errorMessage: "DirectChatFailed" })
+        throw error
+      }
+      await checkpoint?.save({ ...step, status: "done", output: final })
       return { final, nodes: [], sources: [] }
     }
 
-    console.log("🛠️ 走任务规划路由")
     this.sessionContextMessages = []
-    let nodes = await this.plan(userInput, options?.planRetryMessage ? { retryMessage: options.planRetryMessage } : undefined)
+    const planStep = { stepKey: "plan", nodeType: "plan" }
+    let nodes = checkpoint?.nodes
+    if (nodes) {
+      this.hooks.onWorkflowPlanned?.(nodes)
+    } else {
+      await checkpoint?.save({ ...planStep, status: "running" })
+      try {
+        nodes = await this.plan(userInput, options?.planRetryMessage ? { retryMessage: options.planRetryMessage } : undefined)
+      } catch (error) {
+        if (!this.deps.signal?.aborted) await checkpoint?.save({ ...planStep, status: "error", errorMessage: "WorkflowPlanFailed" })
+        throw error
+      }
+      await checkpoint?.save({ ...planStep, status: "done", output: nodes })
+    }
     const tools = this.buildTools()
     const inf = this.inferenceCfg()
 
@@ -600,12 +631,36 @@ export class AgentExecutor {
     }
 
     const results: Array<{ id: string; ok: boolean; summary: string; output?: unknown }> = []
-    let sources: AcademicSearchHit[] = []
-    let citationsMarkdown = ""
+    const evidence = projectEvidence(this.deps.projectSources ?? [])
+    let sources: AcademicSearchHit[] = evidence.sources
+    let citationsMarkdown = sources.length ? synthesizeCitationsMarkdown(sources).markdown : ""
+    if (sources.length) {
+      trace.getActiveSpan()?.setAttributes({
+        "retrieval.evidence_papers": sources.length, "retrieval.evidence_chars": evidence.content.length,
+        "retrieval.estimated_tokens": evidence.estimatedTokens,
+      })
+      this.sessionContextMessages.push({ role: "assistant", content: evidence.content })
+    }
 
     for (let ni = 0; ni < nodes.length; ni++) {
       const n = nodes[ni]!
       this.throwIfAborted()
+      const step = { stepKey: workflowStepKey(n), nodeType: n.type }
+      const cached = checkpoint?.completed.get(step.stepKey) as SubtaskResult | undefined
+      if (cached?.id === n.id && cached.ok) {
+        if (n.type === "research") {
+          const out = cached.output as AcademicSearchResponse
+          sources = mergeAcademicSearchHits(sources, out.results ?? [])
+          citationsMarkdown = synthesizeCitationsMarkdown(sources).markdown
+          this.pushResearchIntoSessionContext(out, citationsMarkdown, n.id)
+        }
+        results.push(cached)
+        execHooks.onNodePatch?.(n.id, { status: "done", output: cached.output, metadata: { resumedFromCheckpoint: true } })
+        continue
+      }
+      const trackNode = n.type !== "peer_review"
+      if (trackNode) await checkpoint?.save({ ...step, status: "running", input: n.input })
+      const resultIndex = results.length
       this.hooks.onNodeLog?.(n.id, `进入节点：${n.id}`)
       execHooks.onNodePatch?.(n.id, { status: "running" })
       execHooks.onNodeLog?.(n.id, `开始执行：${n.type} · ${n.provider}`)
@@ -619,7 +674,9 @@ export class AgentExecutor {
             userInput,
             deps: this.deps,
             hooks: execHooks,
-            checkpoint: this.deps.peerReviewCheckpoint ?? null,
+            checkpoint: nodes.filter(node => node.type === "peer_review").length === group.length
+              ? this.deps.peerReviewCheckpoint ?? null
+              : null,
             onCheckpoint: this.deps.onPeerReviewCheckpoint,
             allWorkflowNodes: nodes,
           })
@@ -648,13 +705,14 @@ export class AgentExecutor {
           const academicOnly = typeof payload["academicOnly"] === "boolean" ? Boolean(payload["academicOnly"]) : true
           const queryList = resolveResearchQueryList(payload, search_query, userInput)
 
-          console.log("🔍 research 节点执行，queries:", queryList)
 
           // inject per-node logger
           const keysNow = this.effectiveSearchKeys()
           const academicSearch = createAcademicSearchTool({
+            scholarlySearch: this.deps.scholarlySearch,
             ...keysNow,
             onLog: (line) => this.hooks.onNodeLog?.(n.id, line),
+            onUsage: (provider, query, chars) => recordSearchUsageAsync(this.deps, provider, query, chars),
           })
 
           const exec = academicSearch.execute!
@@ -690,6 +748,7 @@ export class AgentExecutor {
               out = mergeAcademicSearchResponses(outs as AcademicSearchResponse[], queryList.join(" | "))
             }
           } catch (e) {
+            if (e instanceof UsageAccountingError) throw e
             const msg = e instanceof Error ? e.message : String(e)
             const durationMs = Math.round(performance.now() - nodeStartedAt)
             if (isNetworkishError(e)) {
@@ -755,16 +814,6 @@ export class AgentExecutor {
           }
 
           this.hooks.onNodeLog?.(n.id, `正在分析 ${sources.length} 篇相关论文（本轮新增 ${out.total} 条）…`)
-          const resultChars = (out.results ?? []).reduce(
-            (sum, hit) => sum + (hit.title?.length ?? 0) + (hit.snippet?.length ?? 0),
-            0
-          )
-          recordSearchUsageAsync(
-            this.deps,
-            out.provider === "serper" ? "serper" : "tavily",
-            queryList.join(" | "),
-            resultChars
-          )
           this.pushResearchIntoSessionContext(out, citationsMarkdown, n.id)
           this.hooks.onNodeLog?.(
             n.id,
@@ -942,6 +991,7 @@ export class AgentExecutor {
         results.push(reasoningResult)
         continue
       } catch (e) {
+        if (e instanceof JobAwaitingApproval || e instanceof JobCheckpointWriteError || e instanceof UsageAccountingError || this.deps.signal?.aborted) throw e
         const msg = e instanceof Error ? e.message : String(e)
         const durationMs = Math.round(performance.now() - nodeStartedAt)
         logLlmCallFailure(`run: node ${n.id} (${n.type})`, e)
@@ -966,7 +1016,7 @@ export class AgentExecutor {
           if (!keysNow.tavilyApiKey && !keysNow.serperApiKey) {
             this.hooks.onNodeLog?.(
               n.id,
-              "[Diagnostic] 请在 Keys 面板填入 Tavily/Serper Key，或在 .env.local 设置 TAVILY_API_KEY / NEXT_PUBLIC_TAVILY_API_KEY 后重启 dev server。"
+              "[Diagnostic] 请在 Keys 面板填入 Tavily/Serper Key，或在 .env.local 设置 TAVILY_API_KEY 后重启 dev server。"
             )
           }
         }
@@ -986,6 +1036,15 @@ export class AgentExecutor {
             },
           },
         })
+        // Durable jobs must expose failed model stages to the resume API.
+        if (checkpoint && (n.type === "peer_review" || n.type === "reasoning")) throw e
+      } finally {
+        if (checkpoint && trackNode && !this.deps.signal?.aborted) {
+          const result = results[resultIndex]
+          await checkpoint.save(result?.ok
+            ? { ...step, status: "done", output: result }
+            : { ...step, status: "error", errorMessage: result?.summary ?? "WorkflowStepFailed" })
+        }
       }
     }
 
@@ -1007,6 +1066,14 @@ export class AgentExecutor {
             ...results.map((r) => `- ${r.id}: ${r.ok ? "OK" : "ERR"} · ${r.summary}`),
           ].join("\n")
 
-    return { final, nodes, sources }
+    const verification = verifyCitations(final, sources)
+    const last = nodes.at(-1)
+    if (last && verification.checked) {
+      last.metadata = { ...last.metadata, citationVerification: verification }
+      this.hooks.onNodePatch?.(last.id, { metadata: last.metadata })
+    }
+    const warning = verification.unsupported.length
+      ? "\n\n🔴 引文未核实 · " + verification.unsupported.slice(0, 20).join("、") : ""
+    return { final: linkProjectCitations(final, sources) + warning, nodes, sources }
   }
 }

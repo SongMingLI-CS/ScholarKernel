@@ -30,13 +30,9 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
   const apiKey = (keyForActiveProvider(runtimeKeys, active.providerId) ?? "").trim()
   normalizeModelId(active.providerId, active.model)
 
-  let model
-  if (active.providerId === "ollama") {
-    model = buildGenModelForActiveProvider(active, runtimeKeys)
-  } else {
-    if (!apiKey) throw new Error("MissingApiKey")
-    model = buildGenModelForActiveProvider(active, runtimeKeys)
-  }
+  if (active.providerId !== "ollama" && !apiKey) throw new Error("MissingApiKey")
+  const base = buildGenModelForActiveProvider(active, runtimeKeys, undefined, deps.signal)
+  const model = deps.routeModel?.("direct_chat", base) ?? base
 
   const sys = [
     providerSelfIntro(active),
@@ -82,11 +78,7 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
     },
     deps.signal,
     {
-      onStreamComplete: ({ ttftMs }) => {
-        void streamed.usage.then((usage) => {
-          recordLlmUsageAsync(deps, normalizeModelId(active.providerId, active.model), usage, ttftMs)
-        })
-      },
+      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, typeof model !== "string" && model?.modelId || normalizeModelId(active.providerId, active.model), usage, ttftMs),
     }
   )
 }

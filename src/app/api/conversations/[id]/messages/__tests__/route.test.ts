@@ -2,14 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { DELETE, POST } from "../route"
 
-const { findFirst, findUnique, create, upsert, update, deleteMany, transaction } = vi.hoisted(() => ({
+const { findFirst, findUnique, create, upsert, update, deleteMany } = vi.hoisted(() => ({
   findFirst: vi.fn(),
   findUnique: vi.fn(),
   create: vi.fn(),
   upsert: vi.fn(),
   update: vi.fn(),
   deleteMany: vi.fn(),
-  transaction: vi.fn(),
 }))
 
 vi.mock("@/lib/auth-user", () => ({
@@ -19,6 +18,8 @@ vi.mock("@/lib/auth-user", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     conversation: {
       findFirst,
       update,
@@ -29,7 +30,6 @@ vi.mock("@/lib/prisma", () => ({
       findUnique,
       deleteMany,
     },
-    $transaction: transaction,
   },
 }))
 
@@ -41,11 +41,6 @@ describe("/api/conversations/[id]/messages", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(resolveUserIdFromRequest).mockResolvedValue("user-test")
-    transaction.mockImplementation(async (ops: unknown[]) => {
-      const results = []
-      for (const op of ops) results.push(await op)
-      return results
-    })
   })
 
   it("POST returns 400 for invalid body", async () => {
@@ -138,6 +133,7 @@ describe("/api/conversations/[id]/messages", () => {
 
     expect(res.status).toBe(201)
     expect(upsert).toHaveBeenCalledTimes(1)
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "m1", conversationId: "conv-1" } }))
   })
 
   it("POST 对全新 id 直接走 upsert 的 create 分支（不做多余拒绝）", async () => {

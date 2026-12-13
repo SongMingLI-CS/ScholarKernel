@@ -1,19 +1,20 @@
+import { authMode } from "@/lib/auth/config"
+
 /**
  * Edge-safe route policy for NextAuth middleware (no Prisma imports).
  */
 
 export const unauthorizedJsonBody = { error: "Unauthorized", status: 401 } as const
 
-const PUBLIC_API_EXACT = new Set(["/api/health"])
+// External services authenticate on their target routes using a Bearer secret or Stripe signature.
+const PUBLIC_API_EXACT = new Set(["/api/health", "/api/health/live", "/api/health/ready", "/api/health/worker", "/api/integrations/learning-studio", "/api/billing/webhooks/stripe"])
 const PUBLIC_API_PREFIXES = ["/api/auth/"] as const
 const PUBLIC_PAGES = new Set(["/", "/login"])
 
 const PROTECTED_PAGE_PREFIXES = ["/dashboard", "/workspace"] as const
 
 export function isAuthEnabledInMiddleware(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.AUTH_PASSWORD
-  const trimmed = typeof raw === "string" ? raw.trim() : ""
-  return trimmed.length > 0
+  return authMode(env) !== "open"
 }
 
 function isPublicApiPath(pathname: string): boolean {
@@ -59,8 +60,10 @@ export function isAuthRequiredInMiddleware(
   return isProtectedPath(pathname)
 }
 
-/** Canonical matcher list (must stay in sync with `src/middleware.ts` `config.matcher`). */
+/** Canonical matcher list (must stay in sync with `src/proxy.ts` `config.matcher`). */
 export const MIDDLEWARE_MATCHER = [
+  "/",
+  "/login",
   "/api/:path*",
   "/dashboard",
   "/dashboard/:path*",

@@ -1,5 +1,7 @@
 "use client"
 
+import { LogoutButton } from "@/components/login-gate"
+
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
@@ -235,6 +237,7 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
   const conversations = useAgentStore((s) => s.conversations.items)
   const currentConversationId = useAgentStore((s) => s.conversations.currentId)
   const conversationsLoading = useAgentStore((s) => s.conversations.loading)
+  const cloudReady = useAgentStore((s) => s.conversations.cloudReady)
   const runtimeKeys = useAgentStore((s) => s.runtimeKeys)
   const {
     initializeCloud,
@@ -263,10 +266,10 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
 
   useEffect(() => {
     const c = searchParams.get("c")
-    if (c && c !== currentConversationId) {
+    if (cloudReady && c && c !== currentConversationId) {
       void switchConversation(c)
     }
-  }, [searchParams, currentConversationId, switchConversation])
+  }, [cloudReady, searchParams, currentConversationId, switchConversation])
 
   useEffect(() => {
     if (!quickStartOpen) return
@@ -553,6 +556,7 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
           </Button>
         </div>
 
+        <LogoutButton />
         <div className="rounded-sm border border-border/60 bg-background/25 p-3 font-mono text-[10px] text-muted-foreground">
           <div className="flex items-center justify-between">
             <span>Route B · 云端多会话</span>

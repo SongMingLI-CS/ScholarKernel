@@ -43,11 +43,15 @@ const ROUTE_FILES = SOURCE_FILES.filter((f) => rel(f).startsWith("app/api/") && 
  */
 const PUBLIC_ROUTES = new Set([
   "app/api/health/route.ts",
+  "app/api/health/live/route.ts",
+  "app/api/health/ready/route.ts",
+  "app/api/health/worker/route.ts",
   "app/api/auth/[...nextauth]/route.ts",
   "app/api/auth/logout/route.ts",
+  "app/api/auth/register/route.ts",
 ])
 
-const AUTH_CALL_RE = /resolveUserIdFromRequest|checkProxyAuth|isAuthEnabled|timingSafeEqual/
+const AUTH_CALL_RE = /resolveUserIdFromRequest|checkProxyAuth|isAuthEnabled|timingSafeEqual|verifyStripeWebhook/
 
 describe("不变量 1：每个 API 路由自带鉴权，或显式列入公开白名单", () => {
   it("没有遗漏的路由", () => {

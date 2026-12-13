@@ -16,11 +16,13 @@ vi.mock("@/lib/agent-server-run", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userBilling: {
-      upsert: vi.fn(async ({ where, create }: { where: { userId: string }; create: { userId: string; tokenQuota: number } }) => ({
+      findUnique: vi.fn(async ({ where }: { where: { userId: string } }) => ({
         userId: where.userId,
         tokenUsed: 0,
-        tokenQuota: create.tokenQuota,
+        tokenQuota: 500_000,
         totalSpent: 0,
         updatedAt: new Date(),
       })),
@@ -32,6 +34,7 @@ import { resolveUserIdFromRequest } from "@/lib/auth-user"
 
 describe("POST /api/agent/run", () => {
   beforeEach(() => {
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "1")
     vi.clearAllMocks()
     vi.mocked(resolveUserIdFromRequest).mockResolvedValue("user-test")
   })
@@ -57,6 +60,13 @@ describe("POST /api/agent/run", () => {
       })
     )
     expect(res.status).toBe(400)
+  })
+
+  it("disables in-process execution without explicit development opt-in", async () => {
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "")
+    const res = await POST(new Request("http://localhost/api/agent/run", { method: "POST" }))
+    expect(res.status).toBe(410)
+    expect(runAgentOnServer).not.toHaveBeenCalled()
   })
 
   it("returns agent result on success", async () => {

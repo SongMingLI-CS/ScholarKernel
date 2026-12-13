@@ -57,6 +57,16 @@ export function calculateTokenCost(modelUsed: string, inputTokens: number, outpu
   return Math.round((inputCost + outputCost) * 1e8) / 1e8
 }
 
+/** The pricing table uses rates with up to two decimal places, in USD per million tokens. */
+export function calculateTokenCostMicroUsd(modelUsed: string, inputTokens: number, outputTokens: number): bigint {
+  const pricing = resolveModelPricing(modelUsed)
+  const inputRate = BigInt(Math.round(pricing.inputPerM * 100))
+  const outputRate = BigInt(Math.round(pricing.outputPerM * 100))
+  const scaled = BigInt(Math.max(0, Math.floor(inputTokens))) * inputRate +
+    BigInt(Math.max(0, Math.floor(outputTokens))) * outputRate
+  return (scaled + 50n) / 100n
+}
+
 /** 字符数粗估 Token（Tavily 等无 usage 元数据时使用） */
 export function estimateTokensFromText(text: string): number {
   const chars = text.trim().length

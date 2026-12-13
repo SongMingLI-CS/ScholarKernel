@@ -17,6 +17,8 @@ vi.mock("@/lib/auth-user", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     user: { findUnique: vi.fn(async () => ({ id: "user-test" })), upsert: vi.fn() },
     conversation: {
       findMany,

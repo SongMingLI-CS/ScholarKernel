@@ -1,6 +1,6 @@
 services:
   scholarkernel-db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_DB: scholarkernel
       POSTGRES_USER: scholarkernel
@@ -14,29 +14,98 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-  scholarkernel-web:
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    restart: unless-stopped
+    volumes: [sk-redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  migrate:
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
-      args:
-        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
-        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-http://deb.debian.org}
+      target: migrator
+      args: &args
+        SK_RELEASE_REVISION: ${SK_RELEASE_REVISION:-development}
+        SK_RELEASE_ID: ${SK_RELEASE_ID:-development}
         NEXT_PUBLIC_BASE_PATH: ${NEXT_PUBLIC_BASE_PATH:-}
-    ports:
-      - "127.0.0.1:3001:3000"
-    env_file:
-      - .env
-    volumes:
-      - ./next.config.ts:/app/next.config.ts:ro
+        NEXT_PUBLIC_COLLAB_URL: ${NEXT_PUBLIC_COLLAB_URL:-}
+    # Owner DSN is only present in this one-shot service. No runtime API keys.
+    environment:
+      DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL}
     depends_on:
       scholarkernel-db:
         condition: service_healthy
+    restart: "no"
+  worker: &worker
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=96m,mode=1777
+      - /home/node/.npm:rw,nosuid,nodev,size=32m,uid=1000,gid=1000
+    build: {context: ., target: worker, args: *args}
+    env_file: ${SK_ENV_FILE:-.env}
+    # env_file also contains host-only settings. Do not forward administrative
+    # credentials or a different role's DSN to Web / Worker / collaboration.
+    environment: &runtime
+      NODE_ENV: production
+      MIGRATION_DATABASE_URL: ""
+      DIRECT_URL: ""
+      POSTGRES_PASSWORD: ""
+      WORKER_DATABASE_URL: ""
+      DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 10m
+    healthcheck:
+      test: ["CMD", "node", "--import", "tsx", "scripts/ops/worker-health.ts", "--self"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+  maintenance:
+    <<: *worker
+    profiles: [maintenance]
+    healthcheck: {disable: true}
+    command: ["node", "--import", "tsx", "scripts/cleanup-retention.ts"]
+    restart: "no"
+  collaboration:
+    <<: *worker
+    environment: &web_runtime
+      <<: *runtime
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+    command: ["node", "--import", "tsx", "src/collaboration/index.ts"]
+    ports: ["127.0.0.1:1234:1234"]
+    profiles: [collaboration]
+    healthcheck: {disable: true}
+  scholarkernel-web:
+    <<: *worker
+    environment: *web_runtime
+    build: {context: ., target: runner, args: *args}
+    ports: ["127.0.0.1:${SK_WEB_PORT-3001}:3000"]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=96m,mode=1777
+      - /app/logs:rw,nosuid,nodev,size=32m,uid=1000,gid=1000
+      - /app/.next/cache:rw,nosuid,nodev,size=128m,uid=1000,gid=1000
+    stop_grace_period: 30s
     mem_limit: 1g
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000${NEXT_PUBLIC_BASE_PATH:-}/api/auth/session').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000'+(process.env.NEXT_PUBLIC_BASE_PATH||'')+'/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 30s
 volumes:
   sk-postgres:
+  sk-redis:

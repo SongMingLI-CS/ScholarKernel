@@ -5,6 +5,7 @@ export type LayoutTextBlock = {
   y: number
   page: number
   width?: number
+  bbox?: number[]
 }
 
 export type ColumnReorderResult = {

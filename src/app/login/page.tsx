@@ -3,6 +3,7 @@
 import { Suspense, useEffect } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 
+import { AuthProvider } from "@/components/auth-provider"
 import { LoginGate } from "@/components/login-gate"
 import { resolveSafeCallbackPath } from "@/lib/api-fetch"
 
@@ -33,9 +34,11 @@ function LoginPageFallback() {
 export default function LoginPage() {
   return (
     <Suspense fallback={<LoginPageFallback />}>
-      <LoginGate>
-        <LoginRedirect />
-      </LoginGate>
+      <AuthProvider>
+        <LoginGate>
+          <LoginRedirect />
+        </LoginGate>
+      </AuthProvider>
     </Suspense>
   )
 }

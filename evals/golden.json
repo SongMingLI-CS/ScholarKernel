@@ -1,0 +1,71 @@
+{
+  "reviews": [
+    {
+      "r1": "Strong accept. Score: 9/10",
+      "r2": "Reject. Score: 2/10",
+      "disagree": true
+    },
+    {
+      "r1": "Score: 6/10",
+      "r2": "Score: 7/10",
+      "disagree": false
+    }
+  ],
+  "papers": [
+    {
+      "source_id": "1",
+      "title": "Attention Is All You Need",
+      "url": "https://arxiv.org/abs/1706.03762"
+    },
+    {
+      "source_id": "2",
+      "title": "BERT",
+      "url": "https://arxiv.org/abs/1810.04805"
+    }
+  ],
+  "citations": [
+    {
+      "text": "Transformer 的注意力机制 [1] 与 BERT pre-training [2] 使用不同目标。",
+      "unsupported": []
+    },
+    {
+      "text": "An unverified claim [3]; unsupported DOI 10.5555/fictional.",
+      "unsupported": [
+        "[3]",
+        "10.5555/fictional"
+      ]
+    },
+    {
+      "text": "引用区间 [1–2]。",
+      "unsupported": []
+    }
+  ],
+  "plans": [
+    {
+      "text": "根据文献 [1]。\n{\"tasks\":[{\"type\":\"research\",\"id\":\"lookup\",\"title\":\"学术检索\",\"provider\":\"cloud\",\"status\":\"pending\"}]}",
+      "expected": "reasoning"
+    },
+    {
+      "text": "```json\n[{\"type\":\"reasoning\",\"id\":\"summary\",\"title\":\"总结\",\"provider\":\"cloud\",\"status\":\"pending\"}]\n```",
+      "expected": "reasoning"
+    },
+    {
+      "text": "根据文献 [1]。\n{\"tasks\":[{\"type\":\"research\",\"id\":\"lookup\",\"input\":{\"search_query\":\"language model evaluation\"},\"title\":\"学术检索\",\"provider\":\"cloud\",\"status\":\"pending\"}]}",
+      "expected": "research"
+    }
+  ],
+  "columns": [
+    [
+      "Introduction",
+      "Methods"
+    ],
+    [
+      "(1) E = mc^2",
+      "Results"
+    ],
+    [
+      "Discussion",
+      "Conclusion"
+    ]
+  ]
+}

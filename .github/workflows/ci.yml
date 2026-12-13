@@ -5,13 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   quality:
     runs-on: ubuntu-latest
 
+    timeout-minutes: 35
+
     services:
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: password
@@ -29,6 +38,12 @@ jobs:
       DIRECT_URL: postgresql://postgres:password@localhost:5432/testdb
       ENCRYPTION_SECRET: ci-test-encryption-secret
 
+      RESTRICTED_SUITES: >-
+        src/lib/auth/__tests__/tenant-roles-postgres.test.ts
+        src/lib/ops/__tests__/runtime-role-postgres.test.ts
+        src/lib/__tests__/collaboration-authorization-postgres.test.ts
+        src/app/api/account/__tests__/lifecycle-roles-postgres.test.ts
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,20 +51,130 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Sync database schema
-        run: npx prisma db push
+      - name: Validate release inputs and Compose without starting services
+        run: |
+          npm run ops:release
+          npm run ops:rehearse -- --config-only
 
-      - name: Unit tests
-        run: npm test
+      - name: Validate alert expressions and firing behavior
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          (
+            cd "$dir"
+            sudo apt-get update -qq
+            if apt-cache show promtool 2>/dev/null | grep '^Package: promtool$' >/dev/null; then
+              apt-get download promtool
+            else
+              apt-get download prometheus
+            fi
+            dpkg-deb -x ./*.deb .
+          )
+          tool="$dir/usr/bin/promtool"
+          if ! test -x "$tool"; then tool="$dir/usr/bin/prometheus-promtool"; fi
+          "$tool" check rules scripts/ops/alerts/scholarkernel.rules.yml
+          "$tool" test rules scripts/ops/alerts/scholarkernel.test.yml
+
+      - name: Deploy committed migrations
+        run: npm run db:migrate
+
+      - name: Unit and integration tests
+        run: |
+          read -ra suites <<< "$RESTRICTED_SUITES"
+          exclude=()
+          for suite in "${suites[@]}"; do
+            test -f "$suite"
+            exclude+=(--exclude "$suite")
+          done
+          npm test -- "${exclude[@]}" --minWorkers=1 --maxWorkers=2 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/ordinary.json"
+        env:
+          SCHOLAR_TEST_JOB_DB: "1"
+          SCHOLAR_TEST_REDIS_URL: redis://127.0.0.1:6379/5
+          SCHOLAR_TEST_AGENT_REDIS_URL: redis://127.0.0.1:6379/3
+
+      - name: Verify tenant isolation with unprivileged runtime roles
+        env:
+          SCHOLAR_TEST_RLS: "1"
+        run: |
+          set -euo pipefail
+          web_pw=$(openssl rand -hex 20)
+          worker_pw=$(openssl rand -hex 20)
+          echo "::add-mask::$web_pw"
+          echo "::add-mask::$worker_pw"
+          psql -X -v ON_ERROR_STOP=1 "$DIRECT_URL" <<SQL
+          CREATE ROLE sk_web LOGIN PASSWORD '$web_pw';
+          CREATE ROLE sk_worker LOGIN PASSWORD '$worker_pw';
+          SQL
+          psql -X -v ON_ERROR_STOP=1 -v app_role=sk_web -v worker_role=sk_worker \
+            -f scripts/provision-roles.sql "$DIRECT_URL"
+          unset DIRECT_URL MIGRATION_DATABASE_URL
+          export DATABASE_URL="postgresql://sk_web:$web_pw@localhost:5432/testdb"
+          export WORKER_DATABASE_URL="postgresql://sk_worker:$worker_pw@localhost:5432/testdb"
+          read -ra suites <<< "$RESTRICTED_SUITES"
+          npm test -- --maxWorkers=1 --minWorkers=1 "${suites[@]}" --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/restricted.json"
+
+      - name: Academic regression gate
+        run: |
+          npm run eval
+          npm run eval:retrieval
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: academic-eval
+          path: evals/reports/
 
       - name: Lint
         run: npm run lint
 
+      - name: Typecheck
+        run: node_modules/.bin/tsc --noEmit
+
       - name: Production build
         run: npm run build
+
+      - name: Check complete test coverage and emit aggregate evidence
+        run: node --import tsx scripts/acceptance/record-ci.ts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ci
+          path: ${{ runner.temp }}/ci.json
+          if-no-files-found: error
+          retention-days: 7
+
+  rehearsal:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-ci
+          path: ${{ runner.temp }}/acceptance
+      - name: Prepare acceptance CLI
+        run: npm ci --ignore-scripts
+      - name: Build and rehearse with isolated Docker services
+        run: |
+          export SK_REHEARSAL_REPORT="$RUNNER_TEMP/acceptance/rehearsal.json"
+          npm run ops:rehearse
+          npm run ops:release -- --verify-report "$SK_REHEARSAL_REPORT"
+      - name: Require complete candidate evidence
+        run: npm run release:check -- candidate "$RUNNER_TEMP/acceptance"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          path: ${{ runner.temp }}/acceptance/*.json
+          if-no-files-found: error
+          retention-days: 7

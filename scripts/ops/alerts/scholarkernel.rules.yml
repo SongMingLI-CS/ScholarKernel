@@ -1,0 +1,86 @@
+# One deployment per metrics tenant. Retain the service instance as "instance".
+# See docs/observability.md for the OTLP -> Prometheus translation contract.
+groups:
+  - name: scholarkernel
+    interval: 30s
+    rules:
+      - alert: ScholarTelemetryMissing
+        expr: |
+          absent_over_time(sk_runtime_up{component="web"}[3m])
+          or absent_over_time(sk_runtime_up{component="worker"}[3m])
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Telemetry missing; check collector and process health" }
+
+      - alert: ScholarHeartbeatMissing
+        expr: |
+          (time() - max(sk_worker_last_heartbeat_timestamp_seconds) > 90)
+          or absent_over_time(sk_worker_last_heartbeat_timestamp_seconds[2m])
+        for: 1m
+        labels: { severity: page }
+        annotations: { summary: "No recent successful worker heartbeat" }
+
+      - alert: ScholarQueueOverdue
+        expr: |
+          max by (queue) (
+            sk_queue_oldest_seconds
+            and on (instance) (time() - sk_worker_last_heartbeat_timestamp_seconds < 90)
+          ) > 300
+        for: 3m
+        labels: { severity: page }
+        annotations: { summary: "Eligible work is waiting more than five minutes" }
+
+      - alert: ScholarDispatchDeferred
+        expr: |
+          sum by (operation) (increase(sk_operation_duration_seconds_count{
+            operation=~"agent.dispatch|document.dispatch",result="deferred"
+          }[5m])) >= 3
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Repeated dispatch failures; check durable reconciliation" }
+
+      # Both windows must burn > 14x the 0.5% budget. 4xx/429 are not 5xx.
+      - alert: ScholarSubmitBurn
+        expr: |
+          sum(rate(sk_operation_duration_seconds_count{operation="web.agent.submit",result="error"}[5m]))
+          / sum(rate(sk_operation_duration_seconds_count{operation="web.agent.submit",result=~"ok|error"}[5m])) > 0.07
+          and
+          sum(rate(sk_operation_duration_seconds_count{operation="web.agent.submit",result="error"}[1h]))
+          / sum(rate(sk_operation_duration_seconds_count{operation="web.agent.submit",result=~"ok|error"}[1h])) > 0.07
+          and sum(increase(sk_operation_duration_seconds_count{operation="web.agent.submit",result=~"ok|error"}[5m])) >= 50
+        for: 2m
+        labels: { severity: page }
+        annotations: { summary: "Job submission error budget burning above 14x" }
+
+      - alert: ScholarSubmitSlow
+        expr: |
+          sum(rate(sk_operation_duration_seconds_bucket{operation="web.agent.submit",result="ok",le=~"1|1[.]0"}[10m]))
+          / sum(rate(sk_operation_duration_seconds_count{operation="web.agent.submit",result="ok"}[10m])) < 0.95
+          and sum(increase(sk_operation_duration_seconds_count{operation="web.agent.submit",result="ok"}[10m])) >= 50
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Fewer than 95 percent of accepted jobs return within one second" }
+
+      - alert: ScholarProviderDegraded
+        expr: |
+          sum by (operation, provider) (rate(sk_operation_duration_seconds_count{
+            operation=~"llm.request|retrieval.search",result=~"error|throttled"
+          }[10m]))
+          / sum by (operation, provider) (rate(sk_operation_duration_seconds_count{
+            operation=~"llm.request|retrieval.search",result=~"ok|error|throttled"
+          }[10m])) > 0.20
+          and sum by (operation, provider) (increase(sk_operation_duration_seconds_count{
+            operation=~"llm.request|retrieval.search",result=~"ok|error|throttled"
+          }[10m])) >= 20
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Elevated model routing or scholarly search failures" }
+
+      - alert: ScholarAgentSettlementFailures
+        expr: |
+          sum(rate(sk_agent_settlements_total{result=~"failed|expired"}[15m]))
+          / sum(rate(sk_agent_settlements_total{result=~"completed|failed|expired"}[15m])) > 0.05
+          and sum(increase(sk_agent_settlements_total{result=~"completed|failed|expired"}[15m])) >= 20
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "More than five percent of observed settlements failed or expired" }

@@ -15,15 +15,10 @@ vi.mock("@/lib/auth-user", () => ({
   resolveUserIdFromRequest: vi.fn(async () => "user-test"),
 }))
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    agentJob: {
-      findUnique: vi.fn(),
-      findFirst: vi.fn(),
-      update: vi.fn(),
-    },
-  },
-}))
+const state = vi.hoisted(() => ({ decide: vi.fn(), after: vi.fn(), dispatch: vi.fn() }))
+vi.mock("next/server", async original => ({ ...await original<typeof import("next/server")>(), after: state.after }))
+vi.mock("@/lib/agent-intervention", () => ({ decideApproval: state.decide }))
+vi.mock("@/lib/agent-queue", () => ({ dispatchAgentJob: state.dispatch }))
 
 describe("human intervention gate", () => {
   beforeEach(() => {
@@ -140,8 +135,9 @@ describe("POST /api/agent/intervention", () => {
     resetHumanInterventionGatesForTests()
   })
 
-  it("wakes suspended session and returns ok", async () => {
-    void waitForHumanIntervention("api-sess", "peer-r3", "Wait for expert guidance")
+  it("persists a decision before scheduling the same attempt for an independent worker", async () => {
+    const job = { id: "api-sess", executionAttempt: 2, eventSequence: 3 }
+    state.decide.mockResolvedValue({ job, prunedNodes: null })
 
     const res = await POST(
       new Request("http://localhost/api/agent/intervention", {
@@ -159,5 +155,10 @@ describe("POST /api/agent/intervention", () => {
     const body = (await res.json()) as { ok?: boolean; nodeId?: string }
     expect(body.ok).toBe(true)
     expect(body.nodeId).toBe("peer-r3")
+    expect(state.decide).toHaveBeenCalledWith(expect.objectContaining({
+      jobId: "api-sess", nodeId: "peer-r3", userId: "user-test", action: "approve",
+    }))
+    await state.after.mock.calls[0]![0]()
+    expect(state.dispatch).toHaveBeenCalledWith(job, "resume_job")
   })
 })

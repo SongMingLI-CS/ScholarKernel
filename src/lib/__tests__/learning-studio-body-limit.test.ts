@@ -54,6 +54,7 @@ describe("Learning Studio 桥接：请求体体积上限", () => {
     mockState.prisma.conversation.upsert.mockResolvedValue({ id: `learning-${VALID.requestId}` })
     mockState.prisma.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) =>
       cb({
+        $queryRaw: vi.fn(),
         user: { upsert: mockState.prisma.user.upsert },
         conversation: { upsert: mockState.prisma.conversation.upsert },
       })

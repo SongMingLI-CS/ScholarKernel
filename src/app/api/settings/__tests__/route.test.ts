@@ -8,16 +8,19 @@ const { upsert, update } = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/auth-user", () => ({
+  DEFAULT_USER_ID: "default_user_id",
   resolveUserIdFromRequest: vi.fn(async () => "user-test"),
 }))
 
 vi.mock("@/lib/crypto-server", () => ({
-  encryptForStorage: (plain: string) => `enc:${plain}`,
-  decryptFromStorage: (stored: string) => stored.replace(/^enc:/, ""),
+  encryptRuntimeSecret: (plain: string) => `enc:${plain}`,
+  decryptRuntimeSecret: (stored: string) => stored.replace(/^enc:/, ""),
 }))
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userSetting: {
       upsert,
       update,
@@ -51,6 +54,24 @@ describe("/api/settings", () => {
     const json = (await res.json()) as { userId: string; theme: string }
     expect(json.userId).toBe("user-test")
     expect(json.theme).toBe("dark")
+  })
+
+  it("never returns or accepts model provider credentials in Hosted mode", async () => {
+    vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    try {
+      upsert.mockResolvedValueOnce({
+        userId: "user-test", theme: "dark", runtimeKeys: 'enc:{"openai":"fixture-secret"}', updatedAt: new Date(),
+      })
+      const loaded = await GET(new Request("http://localhost/api/settings"))
+      expect(await loaded.json()).toMatchObject({ hosted: true, runtimeKeys: null })
+      const changed = await PATCH(new Request("http://localhost/api/settings", {
+        method: "PATCH", body: JSON.stringify({ runtimeKeys: { openai: "fixture-secret" } }),
+      }))
+      expect(changed.status).toBe(400)
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it("PATCH returns 400 on invalid body", async () => {

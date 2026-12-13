@@ -34,7 +34,12 @@ export function resolveSafeCallbackPath(raw: string | null | undefined, origin: 
     const base = new URL(origin)
     const target = new URL(raw, base)
     if (target.origin !== base.origin) return "/"
-    const path = `${target.pathname}${target.search}${target.hash}`
+    const prefix = process.env.NEXT_PUBLIC_BASE_PATH?.replace(/\/$/, "")
+    const pathname = prefix && (target.pathname === prefix || target.pathname.startsWith(prefix + "/"))
+      ? target.pathname.slice(prefix.length) || "/"
+      : target.pathname
+    if (pathname === "/login" || pathname === "/login/") return "/"
+    const path = `${pathname}${target.search}${target.hash}`
     if (!path.startsWith("/") || path.startsWith("//")) return "/"
     return path
   } catch {

@@ -1,0 +1,19 @@
+[Unit]
+Description=ScholarKernel retention and pending object deletion retry
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=scholarkernel
+Group=scholarkernel
+WorkingDirectory=/opt/scholarkernel
+EnvironmentFile=/etc/scholarkernel/maintenance.env
+Environment=NODE_ENV=production DOTENV_CONFIG_PATH=/dev/null
+ExecStart=/usr/bin/env node --import tsx scripts/cleanup-retention.ts --apply
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077

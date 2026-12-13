@@ -32,11 +32,12 @@ export async function createConversation(): Promise<ConversationSummary> {
 
 export async function fetchConversation(
   id: string,
-  opts?: { msgLimit?: number; msgCursor?: string | null }
+  opts?: { msgLimit?: number; msgCursor?: string | null; includeCanvas?: boolean }
 ): Promise<ConversationDetail> {
   const qp = new URLSearchParams()
   if (opts?.msgLimit) qp.set("msgLimit", String(opts.msgLimit))
   if (opts?.msgCursor) qp.set("msgCursor", opts.msgCursor)
+  if (opts?.includeCanvas) qp.set("canvas", "1")
   const qs = qp.toString()
   return apiFetch<ConversationDetail>(`/api/conversations/${id}${qs ? `?${qs}` : ""}`)
 }

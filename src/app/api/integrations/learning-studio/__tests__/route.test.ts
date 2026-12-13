@@ -12,7 +12,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubEnv("SCHOLAR_BRIDGE_TOKEN", "test-bridge-token")
   vi.stubEnv("AUTH_USER_ID", "reader")
-  transaction.mockImplementation(async (fn) => fn({ user: { upsert: upsertUser }, conversation: { upsert: upsertConversation } }))
+  transaction.mockImplementation(async (fn) => fn({ $queryRaw: vi.fn(), user: { upsert: upsertUser }, conversation: { upsert: upsertConversation } }))
   upsertConversation.mockResolvedValue({ id: `learning-${payload.requestId}` })
 })
 afterEach(() => vi.unstubAllEnvs())

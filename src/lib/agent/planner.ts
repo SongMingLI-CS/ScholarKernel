@@ -58,7 +58,7 @@ const TaskSchema = z.object({
   metadata: z.record(z.unknown()).optional(),
 })
 
-const TaskListSchema = z.array(TaskSchema).min(1)
+export const TaskListSchema = z.array(TaskSchema).min(1)
 // 已禁用 superRefine：不再因 read_file/research 缺参而清空任务列表
 // .superRefine((items, ctx) => { ... })
 
@@ -507,7 +507,7 @@ export function needsResearchIntent(text: string): boolean {
 }
 
 /** 判断 path 是否像本地项目文件（而非论文标题/URL）。 */
-function isLikelyLocalProjectPath(path: string): boolean {
+export function isLikelyLocalProjectPath(path: string): boolean {
   const p = path.replace(/\\/g, "/").trim()
   if (!p) return false
   if (/^https?:\/\//i.test(p) || /^arxiv\.org/i.test(p) || /^www\./i.test(p)) return false

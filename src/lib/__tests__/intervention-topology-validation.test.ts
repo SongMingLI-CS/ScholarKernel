@@ -1,32 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const mockState = vi.hoisted(() => ({
-  prisma: {
-    agentJob: {
-      findUnique: vi.fn(),
-      findFirst: vi.fn(),
-      update: vi.fn(),
-    },
-  },
+const tx = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
+  humanIntervention: { findFirst: vi.fn(), update: vi.fn() },
+  agentJob: { updateManyAndReturn: vi.fn() },
+  agentJobStep: { findUnique: vi.fn(), upsert: vi.fn() },
 }))
 
 vi.mock("@/lib/auth-user", () => ({
   resolveUserIdFromRequest: vi.fn(async () => "user-alice"),
 }))
-
-vi.mock("@/lib/prisma", () => ({ prisma: mockState.prisma }))
-
-const { resetHumanInterventionGatesForTests, waitForHumanIntervention } = await import(
-  "@/lib/agent/human-intervention-gate"
-)
+vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: (work: (db: typeof tx) => unknown) => work(tx) } }))
+vi.mock("next/server", async original => ({ ...await original<typeof import("next/server")>(), after: vi.fn() }))
 const { POST } = await import("@/app/api/agent/intervention/route")
 const { buildPeerReviewWorkflowNodes } = await import("@/lib/agent/planner")
-
-/**
- * `workflowNodes` 是客户端字段，服务端把它原样写进 `job.checkpoint.nodes`。
- * 这个 checkpoint 会被下一次 GET /api/agent/jobs/[id] 读回来渲染拓扑，
- * 所以形状错误不是「一次请求的浪费」，而是**落库的持久损坏**。
- */
 
 function post(body: unknown) {
   return POST(
@@ -54,22 +41,19 @@ function redirectBody(overrides: Record<string, unknown>) {
 
 describe("干预路由的拓扑入参校验", () => {
   beforeEach(() => {
-    resetHumanInterventionGatesForTests()
-    mockState.prisma.agentJob.findFirst.mockReset()
-    mockState.prisma.agentJob.update.mockReset()
-    mockState.prisma.agentJob.update.mockResolvedValue({})
-    mockState.prisma.agentJob.findFirst.mockResolvedValue({
-      id: "job-1",
-      userId: "user-alice",
-      checkpoint: { nodes: LEGIT },
+    vi.clearAllMocks()
+    tx.agentJob.updateManyAndReturn.mockResolvedValue([{ id: "job-1", eventSequence: 7, executionAttempt: 1 }])
+    tx.humanIntervention.findFirst.mockResolvedValue({
+      id: "question-1", jobId: "job-1", userId: "user-alice", attempt: 1,
+      stepKey: "peer_review:decision", createdAt: new Date(),
     })
-    void waitForHumanIntervention("job-1", LEGIT[0]!.id, "Wait", undefined, "user-alice").catch(() => {})
+    tx.agentJobStep.findUnique.mockResolvedValue({ output: LEGIT })
   })
 
   it("空对象节点被拒（缺 id/type/provider/status）", async () => {
     const res = await post(redirectBody({ workflowNodes: [{}] }))
     expect(res.status).toBe(400)
-    expect(mockState.prisma.agentJob.update).not.toHaveBeenCalled()
+    expect(tx.agentJobStep.upsert).not.toHaveBeenCalled()
   })
 
   it("非法枚举值被拒", async () => {
@@ -103,10 +87,10 @@ describe("干预路由的拓扑入参校验", () => {
   it("合法拓扑照常通过，且落库的是归一化后的节点", async () => {
     const res = await post(redirectBody({}))
     expect(res.status).toBe(200)
-    const payload = mockState.prisma.agentJob.update.mock.calls[0]?.[0] as
-      | { data?: { checkpoint?: { nodes?: unknown[] } } }
+    const payload = tx.agentJobStep.upsert.mock.calls[0]?.[0] as
+      | { create?: { output?: { topology?: { nodes?: unknown[] } } } }
       | undefined
-    const persisted = payload?.data?.checkpoint?.nodes ?? []
+    const persisted = payload?.create?.output?.topology?.nodes ?? []
     expect(persisted.length).toBe(LEGIT.length + 1)
     expect(persisted.every((n) => typeof (n as { id?: unknown }).id === "string")).toBe(true)
   })
@@ -122,10 +106,11 @@ describe("干预路由的拓扑入参校验", () => {
     const res = await post(redirectBody({ workflowNodes: [polluted] }))
     expect(res.status).toBe(200)
 
-    const payload = mockState.prisma.agentJob.update.mock.calls[0]?.[0] as
-      | { data?: { checkpoint?: { nodes?: unknown[] } } }
+    const payload = tx.agentJobStep.upsert.mock.calls[0]?.[0] as
+      | { create?: { output?: { topology?: { nodes?: unknown[] } } } }
       | undefined
-    const first = (payload?.data?.checkpoint?.nodes ?? [])[0] as Record<string, unknown>
+    const first = (payload?.create?.output?.topology?.nodes ?? [])[0] as Record<string, unknown>
+    expect(first.id).toBe(LEGIT[0]!.id)
     expect(Object.prototype.hasOwnProperty.call(first, "__proto__")).toBe(false)
     // 下游拿到这个节点做 Object.assign 时，目标对象原型不能被改写
     const clone = Object.assign({}, first)

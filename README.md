@@ -4,71 +4,117 @@ ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网�
 
 **产品主仓库**：[SongMingLI-CS/ScholarKernel](https://github.com/SongMingLI-CS/ScholarKernel)
 
-## Docker 部署
+## 先做发布验收
+
+[发布验收与回滚](docs/release-gates.md)定义候选版、预发布和生产小流量三个阶段。使用干净 Git 检出运行 `npm run ops:release` 生成当前版本计划，`npm run release:check -- candidate "$D"` 检查证据目录中的 CI 和独立 Docker 演练报告。缺少证据时命令会阻断；本地回归通过不是生产发布许可。当前完成范围和未验收项见 [PROGRESS.md](PROGRESS.md)。
+
+**本轮升级有两个必要动作**：迁移后重新授予 Worker 策略锁函数权限；原有清理任务默认变为只预演，确认预演和备份恢复后，已获批的定时清理需显式传入 `--apply`。
+
+## 部署与升级
+
+需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。升级前先备份数据库、对象存储和密钥版本，按[任务与协作恢复说明](RELIABILITY.md)排空旧 Agent、文献 Worker 和协作进程。旧文献消费者没有代次检查，不要与新版同时消费同一队列。不要跨 PostgreSQL 大版本挂载数据卷。下面的命令配合[部署与恢复手册](docs/operations.md)使用。
+
+生产配置分三份，指向同一个数据库：`MIGRATION_DATABASE_URL` 使用迁移所有者直连，`DATABASE_URL` 使用 Web / 协作角色，`WORKER_DATABASE_URL` 使用 Worker / 维护角色。先由管理员创建两个无特权 LOGIN。迁移后、开放流量前用所有者执行[分权脚本](scripts/provision-roles.sql)；已有账号升级也要重跑授权脚本，新增的保留策略锁函数、文献检查点表和协作鉴权函数不继承此前的授权。生产进程启动时会核验实际连接角色与关键表权限，发现缺少授权、运行角色错配或残留管理连接串时拒绝启动。不要把含全部密钥和所有者凭据的环境文件带到自建的运行时进程。
 
 ```bash
-cp .env.example .env
-# 填写 POSTGRES_PASSWORD、DATABASE_URL、ENCRYPTION_SECRET、AUTH_PASSWORD 等生产变量
-# DATABASE_URL=postgresql://scholarkernel:<POSTGRES_PASSWORD>@scholarkernel-db:5432/scholarkernel
-# DIRECT_URL 与 DATABASE_URL 相同（用于迁移）
-
-docker compose up --build -d
-# 应用监听 http://localhost:3001
-# PostgreSQL 数据持久化在 Docker volume `sk-postgres`
+cp -n .env.example .env  # 已有配置时保留原文件
+chmod 600 .env
+# 填写 POSTGRES_PASSWORD、三条数据库连接串、Redis、登录模式和可信代理跳数。
+# 为 AUTH_SECRET 和 ENCRYPTION_SECRET 分别生成随机值，切勿共用。
+openssl rand -base64 32
+npm ci
+npm run ops:check
+# 隔离环境示例。受控部署应使用已演练的同一批镜像，不用重新构建的镜像代替。
+plan=$(npm run --silent ops:release) || exit 1
+export SK_RELEASE_REVISION=$(node -p 'JSON.parse(process.argv[1]).revision' "$plan")
+export SK_RELEASE_ID=$(node -p 'JSON.parse(process.argv[1]).releaseId' "$plan")
+docker compose --profile maintenance build migrate worker maintenance scholarkernel-web
+docker compose up -d --wait scholarkernel-db redis
+docker compose run --rm --no-deps migrate
+# 在这个数据库创建专用 sk_web、sk_worker LOGIN（仅首次，口令单独配置）
+docker compose exec -T scholarkernel-db psql -X -v ON_ERROR_STOP=1 \
+  -U scholarkernel -d scholarkernel -v app_role=sk_web -v worker_role=sk_worker \
+  < scripts/provision-roles.sql
+docker compose up -d --no-deps --wait worker scholarkernel-web
+docker compose ps -a
+# 若构建前已设置 NEXT_PUBLIC_COLLAB_URL，再启动协作进程
+docker compose --profile collaboration up -d --no-deps --build collaboration
 ```
 
-镜像启动时会自动执行 `prisma migrate deploy` 再 `npm start`。
+仅当 `migrate` 和授权步骤均成功后才启动 Web 和 Worker。默认 Web 绑定 `127.0.0.1:3001`，Redis 开启 AOF 和 noeviction。按需用 `docker compose up -d --scale worker=2` 扩容。限制数据库、Redis 和容器端口仅供内网使用。
 
-## 开发
+- Web：`/api/health/live` 用于存活检查，`/api/health/ready` 用于流量就绪检查。生产模式要求通过实际数据库角色校验并能访问 Redis。
+- 消费者：独立检查 `/api/health/worker`。没有有效心跳、共享队列状态不可读或可执行积压超过阈值时返回 503。此时不强制 Web 下线，用户仍可访问其他可用功能。使用 `npm run ops:worker-health` 查看活跃实例数、最老可执行任务等待时间及超限标记。默认每 5 秒更新，心跳有效 20 秒；不是任务完成或零积压保证。部署与故障演练见[运维手册](docs/operations.md)。
+
+非 Compose 部署在独立迁移进程执行 `npm run db:migrate`，同时检查迁移 SQL 和 HNSW 索引状态。只在开发时回退到 `DIRECT_URL` 或 `DATABASE_URL`。Web、Worker 各自只接收本角色的 `DATABASE_URL`。每个进程的池上限 `DATABASE_POOL_MAX=5`，空闲和建连超时分别为 `DATABASE_POOL_IDLE_MS=30000`、`DATABASE_POOL_TIMEOUT_MS=5000`。按副本总数为数据库预留连接。PG 扩展、全文索引、触发器、RLS 均在迁移中。Prisma 无法表示向量余弦 HNSW，检查自动生成的 SQL 并保留 `DocumentChunk_embedding_idx`，不要用 `db push` 替代迁移。
 
 ```bash
-npm install
-npm run db:push    # 首次同步 PostgreSQL schema
-npm run dev        # http://localhost:3000
+npm ci
+npm run db:migrate
+# 管理员在此处按 docs/tenant-isolation.md 执行角色授权
+npm run build
+mkdir -p .next/standalone/.next/static .next/standalone/public
+cp -R .next/static/. .next/standalone/.next/static/
+cp -R public/. .next/standalone/public/
+NEXT_MANUAL_SIG_HANDLE=1 node .next/standalone/server.js
+# 单独启动；将 Worker 专用 DSN 绑定为该进程的 DATABASE_URL
+npm run worker
+npm run collab  # 用 Web 角色，COLLAB_PORT 默认 1234，公网通过 WSS 反向代理
 ```
 
-## 质量门禁（Agent / CI）
+## 开发和验收
+
+本地将共享变量放入 `.env`，运行迁移后分别启动 `npm run dev` 和 `npm run worker`。仅私有开发环境支持 `AGENT_INLINE_EXECUTION=1`。所有配置示例见 [.env.example](.env.example)，不要提交真实凭据。
 
 ```bash
-npm test           # Vitest
-npm run lint       # ESLint
-npm run build      # prisma generate + next build
+# 使用专用的测试数据库和独立 Redis 编号，先部署迁移
+SCHOLAR_TEST_JOB_DB=1 SCHOLAR_TEST_REDIS_URL=redis://127.0.0.1:6379/5 SCHOLAR_TEST_AGENT_REDIS_URL=redis://127.0.0.1:6379/3 npm test
+npm run lint
+npm run build
+npm run eval
+npm run eval:retrieval
+# 针对已启动的隔离 Hosted 实例、协作服务、Worker 和可用的测试桶，需预装 Playwright Chromium
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 SCHOLAR_TEST_LIBRARY=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
 ```
 
-Agent 挂机闭环见 [AGENTS.md](./AGENTS.md) 与 [.cursor/rules/](.cursor/rules/)。
+GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行租户边界、运行身份、协作撤权和数据生命周期四组测试。完整文件列表见 [CI](.github/workflows/ci.yml) 的 `RESTRICTED_SUITES`，手动复测见[租户隔离说明](docs/tenant-isolation.md)。
 
-## 环境变量
+[外部服务预检与联调](docs/external-integrations.md)列出各服务的实际验收项。例如 `node --import tsx scripts/check-integrations.ts --require=github,s3,models` 只检查配置，不发起登录、计费或推理请求。
 
-复制 `.env.example` 为 `.env.local` 并填写：
+CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。新增双语检索基准检查两种语言的 Recall@5、nDCG@5 和 MRR。结果只衡量固定用例，不能代表线上质量和时延。[学术质量验证](evals/README.md)说明如何使用开放中英文论文进行字段核验，以及如何区分固定样本与真实模型评测。
 
-| 变量 | 必填 | 说明 |
-|------|------|------|
-| `DATABASE_URL` | 是 | PostgreSQL 连接串 |
-| `ENCRYPTION_SECRET` | **生产必填** | 服务端加密持久化 API Key；开发未设置时使用 dev fallback |
-| `DATABASE_ENCRYPTION_KEY` | 否 | 与 `ENCRYPTION_SECRET` 二选一（优先读 `ENCRYPTION_SECRET`） |
-| `PROXY_ACCESS_TOKEN` | 公开部署必填 | `/api/proxy/*` 鉴权；客户端经 `Authorization: Bearer` 或 sessionStorage `sk:proxy-access-token` 携带 |
-| `PROXY_RATE_LIMIT_PER_MIN` | 否 | 每 IP 每分钟 proxy 请求上限，默认 60 |
-| `AUTH_PASSWORD` | 公开部署建议 | 设置后需登录；API 与 Proxy 接受 session cookie |
-| `AUTH_SESSION_SECRET` | Auth 启用时必填 | 会话签名密钥；未设时回退 `ENCRYPTION_SECRET` |
-| `AUTH_USER_ID` | 否 | 登录用户的 DB userId，默认 `primary_user` |
+## 登录和入口流量
 
-生成生产密钥示例：`openssl rand -base64 32`
+| 模式 | 启用条件和行为 |
+|---|---|
+| 单人 | 设置 `AUTH_PASSWORD` 且 `AUTH_SINGLE_USER` 未设为 0。保留 `AUTH_USER_ID`（默认 primary_user）以及密码登录，关闭注册和第三方登录。 |
+| 多用户 | 显式设 `AUTH_SINGLE_USER=0`，或未配置单人密码且启用 Hosted 或 OAuth。POST `/api/auth/register`、`/api/auth/login` 接收 email 和 password。邮箱去空白转小写，密码至少 12 字符，含字母和数字，最多 72 个 UTF-8 字节。新建及重复注册统一返回 202。 |
+| 本地开放 | 未配置上述模式时沿用匿名账号，仅用于可信私网。可设 `PROXY_ACCESS_TOKEN` 限制代理。登录模式下代理校验会话。 |
 
-**生产启动**：`NODE_ENV=production` 时若未配置 `ENCRYPTION_SECRET`（或 `DATABASE_ENCRYPTION_KEY`），应用将在启动阶段失败，避免用默认密钥加密用户 API Key。
+公开部署使用 HTTPS，入口覆盖不可信的 Host 和转发头。设置独立的 `AUTH_SECRET`，会话兼容旧 `AUTH_SESSION_SECRET`。按需配置 `GITHUB_ID + GITHUB_SECRET`、`GOOGLE_ID + GOOGLE_SECRET` 或 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`。回调地址使用 `AUTH_URL` 加 `/callback/github`、`/callback/google` 或 `/callback/oidc`。SAML 需经 OIDC 联邦网关。Hosted 下可设正整数 `HOSTED_SIGNUP_GRANT_MICRO_USD`，与创建用户同事务发放一次。
 
-**公开部署 Proxy**：生产环境必须设置 `PROXY_ACCESS_TOKEN`；浏览器请求 `/api/proxy/*` 时需携带相同 token（Bearer 或 `X-ScholarKernel-Proxy-Token`）。开发环境未设置 token 时 proxy 开放以便本地调试。
+`TRUSTED_PROXY_HOPS=0` 忽略转发头，所有未知 IP 共用限额。可信代理固定追加来源地址且禁止绕过代理时，可设置 1–32，从 X-Forwarded-For 右侧计数。以 IP、账号、组织及登录邮箱分别限流。每分钟默认额度为 proxy 60、agent 180、parse 15、checkout 10、register 5、login 10，变量为大写组名加 `_RATE_LIMIT_PER_MIN`。超限返回 429 和 Retry-After、X-RateLimit-Limit、X-RateLimit-Remaining。生产 Web 必须配置 `REDIS_URL`。运行时 Redis 不可用或共享额度无法确认时，受限接口返回 503 和 `Retry-After: 5`，不再按进程分别放行。只有非生产环境默认回退到进程内滑窗；预发布环境可设置 `RATE_LIMIT_REQUIRE_REDIS=1` 强制拒绝式降级。
 
-## 隐私模型（简）
+## 数据隔离和密钥
 
-| 层级 | 存放内容 | 说明 |
-|------|----------|------|
-| 浏览器 sessionStorage | 运行时 API Key（明文） | 当前标签页推理使用 |
-| 浏览器 localStorage | 加密密钥包、Zustand 偏好 | 可选；主密码加密 |
-| PostgreSQL | 对话、加密后的 runtimeKeys | 服务端 AES 加密持久化 |
-| 第三方 LLM/检索 | 对话内容与检索 query | 由你选择的供应商处理 |
-| `/api/proxy` | 转发流量 | 不持久化请求体；生产需鉴权 |
+每个用户自动创建个人组织及工作区。多用户模式下 `GET /api/organizations` 列出自身成员关系，POST 提交 `{"name":"课题组"}` 创建团队和工作区。所有者用 PATCH 提交 `organizationId` 和以下任一组字段。
+- `userId`、`role` 用于调整团队成员。支持 admin、researcher、viewer 和 remove。设为 owner 时仅允许转让给已有成员，原所有者转为 admin。个人组织禁止添加成员。
+- `allowedProviders`、`retentionDays` 用于修改该组织策略。空列表允许全部模型供应商，null 关闭过期清理。个人任务仍归入个人组织。加入团队不会自动共享个人对话、文献或额度。
 
-勿将 `.env` / `.env.local` 提交到 Git。
+团队事务通过 `withOrganization` 校验成员权限，个人事务从已认证身份设置事务级组织上下文。Worker 先从受限视图获取任务元数据，再进入单个组织读取业务内容。RLS 与路由层授权共同生效，不能将表所有者、超级用户或 BYPASSRLS 角色用作运行时账号。身份目录、个人账单与团队资源的边界见[租户隔离说明](docs/tenant-isolation.md)。
+
+Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机数据密钥及 AES-GCM 信封加密。生产必须提供 `ENCRYPTION_SECRET`（兼容 `DATABASE_ENCRYPTION_KEY`）。本地轮换时将旧版本和对应主密钥写入 `ENCRYPTION_PREVIOUS_KEYS` JSON，更新 `ENCRYPTION_KEY_VERSION` 与主密钥，使用维护角色执行 `npm run rotate:keys -- --verify` 只读预检，确认备份可用后再运行 `npm run rotate:keys -- --apply`。验证全部重写且旧备份可恢复后再退役旧密钥。也可设置 `KMS_PROVIDER` 为 aws、gcp 或 vault，凭据及密钥名见配置模板。更换远端密钥名之前先用原配置解密迁移，保留原密钥访问权限。
+
+按组织配置 `allowedProviders` 和 `retentionDays`。用 Worker 身份运行 `npm run cleanup:retention` 仅预演；经批准的定时任务使用 `npm run cleanup:retention -- --apply` 分批清理并重试对象删除。启用 Compose profile 不会创建定时任务。命令、策略变更与失败恢复见[数据生命周期](docs/data-lifecycle.md)。导出与删除入口位于侧栏，活动任务或团队所有权会阻止删除。审计日志保留。第三方推理、检索、版面解析和向量接口会收到对应内容，应先核对供应商数据使用条款。
+
+## 文献库、模型和观测
+
+- 对象存储使用 `S3_BUCKET` 和可选 S3/R2 端点。配置桶 CORS 仅允许应用域的 PUT、Content-Type 与 If-None-Match。上传签名有效 5 分钟，单文件最多 50 MiB。部署 HTTPS 时使用 HTTPS 对象端点。
+- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。Web 与 Worker 须配置相同的向量端点、模型及 `EMBEDDING_MODEL_VERSION`；同名模型更换权重时更新该版本。仅匹配当前向量空间的片段参与向量排序。旧版未标记文献仍可按全文检索；重建相应索引前不使用其旧向量。项目精排默认为本地词法，只有设置 `PROJECT_RERANK_PROVIDER=cohere` 或 `bge-http` 才选择外部精排。组织有非空模型供应商限制时，项目文献改走本地解析、向量和精排，不外发至辅助服务；不等于禁用获准的模型调用。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，方法、数据集、指标和局限均摘录自召回片段，保留各自位置。未检出不等于论文未报告，请逐项返回原文核对。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- 文献导入先领取数据库租约，按输入内容和向量版本复用已提交的批次检查点；只在完整入库事务提交后开放新片段。硬中断后可以换代接管；正在进行但尚未写入检查点的请求可能重复调用。详见[文献导入与恢复](docs/document-ingestion.md)。
+- 项目问答跳过纯问候等无需检索的轮次，常规问题最多取 8 篇，比较和综述最多取 16 篇；实际证据同时受 6,000 个 UTF-16 码元及约 3,072 个估算 token 限制，这不是计费口径。向量服务故障时可降级为全文检索；用户取消、权限和数据库错误不能当作供应商降级。详见[质量验证](evals/README.md)。
+- `LLM_MODEL_ROUTES` 是按角色列出候选模型的 JSON。配置 planner、query_rewrite、reasoning、peer_review、direct_chat，主凭据用对应 `_API_KEY`，路由可用 `_API_KEYS` 逗号列表轮询。429、5xx 在流建立前可切换备选，熔断状态按进程维护。
+- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 开启追踪；指标另设完整的 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`。见[可观测性和告警](docs/observability.md)。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。文档通过 PostgreSQL 中的 Yjs 快照跨副本同步；光标和在线状态仍仅在单个进程内广播。批量校验当前房间成员，数据库提交后的通知仅用于触发复核，断开通知时仍会轮询。见[协作鉴权](docs/collaboration-authorization.md)和[恢复边界](RELIABILITY.md)。
 
 ## 技术栈
 
@@ -90,3 +136,48 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 独立部署不设置此变量。不要删除 PostgreSQL 卷；备份同时保存数据库和 `ENCRYPTION_SECRET`。
 
 若服务器连接 Debian 官方源缓慢，可设置 `DEBIAN_MIRROR=http://mirrors.aliyun.com` 再构建；npm 下载缓慢时可设置 `NPM_REGISTRY=https://registry.npmmirror.com`。
+
+## Agent 后台任务与流式恢复
+
+部署前先用 `npm run db:migrate` 应用迁移。`POST /api/agent/jobs` 提交后返回 HTTP 202，
+客户端以 `Idempotency-Key` 安全重试同一请求。使用响应中的 `streamUrl` 接收 SSE，
+断线后以最后收到的事件 ID 设置 `Last-Event-ID`。取消使用
+`POST /api/agent/jobs/{id}/cancel`，读取和取消均需要任务属主的会话。
+
+处于 `error` 状态的流式任务可由属主调用 `POST /api/agent/jobs/{id}/resume`，
+重新预留 token 配额并复用原有任务和对话消息。响应返回新轮次和 `afterSeq`，
+可作为首次连接的 `Last-Event-ID`。SSE 默认回放当前轮次，并通过
+`X-Agent-Start-After` 告知客户端当前轮次的起始游标。已成功落库的步骤由
+`AgentJobStep` 恢复，上一轮事件继续留存在 PostgreSQL。
+
+事件和最终回复落在 PostgreSQL。配置 `REDIS_URL` 将启用 Redis Streams 缓存，
+单机开发默认使用有界内存缓存，两种配置均从 PostgreSQL 回放缺失事件。
+反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。生产任务需要 Redis 和独立 Worker。
+`AGENT_WORKER_CONCURRENCY` 默认 4。人工审批时任务进入 `waiting_approval`，释放 Worker，
+由属主通过 `POST /api/agent/intervention` 提交决定，任意 Worker 可恢复。
+`AGENT_APPROVAL_TTL_MS` 默认 86400000。Worker 定期补投待执行任务。运行中的任务使用数据库租约；若执行进程中断，其他 Worker 可在租约失效后、任务截止前接管同一计费轮次。旧代次不能再提交结果。外部调用仍可能重试，详见[恢复边界](RELIABILITY.md)。
+私有化部署沿用 token 配额。Hosted 部署按下文的余额账本预留和结算。
+
+Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供应商密钥，
+例如 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY` 或 `TAVILY_API_KEY`。
+私有化部署也可从账号加密设置读取密钥。服务端 Ollama 地址可由运维设置为
+`AGENT_OLLAMA_BASE_URL`。需要浏览器直连 Ollama 时，在应用中显式启用仅本地模式。
+
+## Hosted 余额与 Stripe 充值
+
+启用 Hosted 计费前运行 `npm run db:migrate`。未配置体验金时初始余额为零，历史 token 用量和
+美元展示字段保留。新托管任务以微美元整数记账，创建和续跑均预留估算额度。
+结束时按该轮次已记录的用量结算；失败、取消或过期且无用量时释放冻结额。
+超出估算的用量仍按实扣除，余额可能为负。余额不足时新任务返回 HTTP 402。
+用量基于应用定价表和供应商返回的统计，检索用量按等效 token 估算。
+
+配置 `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_TOPUP_PRICE_ID`、
+`STRIPE_TOPUP_USD_CENTS` 和 `STRIPE_APP_ORIGIN`。Price 必须是符合配置金额的一次性
+USD 价格，origin 填公网 HTTPS 协议和域名，子路径由 `NEXT_PUBLIC_BASE_PATH` 提供。
+以登录会话和 `Idempotency-Key` 调用 `POST /api/billing/checkout` 取得 `checkoutUrl`。
+在 Stripe 注册含部署子路径的 `/api/billing/webhooks/stripe`，订阅
+`checkout.session.completed` 和 `checkout.session.async_payment_succeeded`。
+到账以签名支付事件和账本为准，余额可在 `GET /api/user/billing-metrics` 的
+`credits` 对象查看，金额字段为十进制微美元字符串。
+
+如执行进程退出且没有连接回放，到期任务的冻结额会在该账户下次提交或续跑时处理。

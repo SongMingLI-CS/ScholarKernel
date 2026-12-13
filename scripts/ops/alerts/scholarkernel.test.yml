@@ -1,0 +1,106 @@
+rule_files:
+  - scholarkernel.rules.yml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'sk_runtime_up{component="web"}'
+        values: '1+0x24'
+      - series: 'sk_worker_last_heartbeat_timestamp_seconds{instance="live"}'
+        values: '0+30x12 360+0x12'
+      - series: 'sk_worker_last_heartbeat_timestamp_seconds{instance="stale"}'
+        values: '0+0x24'
+      - series: 'sk_queue_oldest_seconds{queue="agent",instance="live"}'
+        values: '321+0x24'
+      - series: 'sk_queue_oldest_seconds{queue="document",instance="live"}'
+        values: '10+0x24'
+      - series: 'sk_queue_oldest_seconds{queue="document",instance="stale"}'
+        values: '600+0x24'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ScholarQueueOverdue
+        exp_alerts:
+          - exp_labels: { queue: agent, severity: page }
+            exp_annotations: { summary: "Eligible work is waiting more than five minutes" }
+      - eval_time: 5m
+        alertname: ScholarHeartbeatMissing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ScholarQueueOverdue
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ScholarHeartbeatMissing
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "No recent successful worker heartbeat" }
+      - eval_time: 10m
+        alertname: ScholarTelemetryMissing
+        exp_alerts:
+          - exp_labels: { component: worker, severity: warning }
+            exp_annotations: { summary: "Telemetry missing; check collector and process health" }
+
+  - interval: 1m
+    input_series:
+      - series: 'sk_operation_duration_seconds_count{operation="web.agent.submit",result="ok"}'
+        values: '0+90x65 5950+100x15'
+      - series: 'sk_operation_duration_seconds_bucket{operation="web.agent.submit",result="ok",le="1"}'
+        values: '0+80x65 5300+100x15'
+      - series: 'sk_operation_duration_seconds_count{operation="web.agent.submit",result="error"}'
+        values: '0+10x65 650+0x15'
+      - series: 'sk_operation_duration_seconds_count{operation="web.agent.submit",result="rejected"}'
+        values: '0+500x81'
+      - series: 'sk_operation_duration_seconds_count{operation="agent.dispatch",result="deferred"}'
+        values: '0+2x80'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: ScholarSubmitBurn
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations: { summary: "Job submission error budget burning above 14x" }
+      - eval_time: 65m
+        alertname: ScholarSubmitSlow
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Fewer than 95 percent of accepted jobs return within one second" }
+      - eval_time: 65m
+        alertname: ScholarDispatchDeferred
+        exp_alerts:
+          - exp_labels: { operation: agent.dispatch, severity: warning }
+            exp_annotations: { summary: "Repeated dispatch failures; check durable reconciliation" }
+      - eval_time: 80m
+        alertname: ScholarSubmitBurn
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: ScholarSubmitSlow
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'sk_operation_duration_seconds_count{operation="web.agent.submit",result="error"}'
+        values: '0+1x20'
+      - series: 'sk_operation_duration_seconds_count{operation="llm.request",provider="openai",result="throttled"}'
+        values: '0+1x20'
+      - series: 'sk_operation_duration_seconds_count{operation="llm.request",provider="openai",result="ok"}'
+        values: '0+3x20'
+      - series: 'sk_operation_duration_seconds_count{operation="llm.request",provider="google",result="ok"}'
+        values: '0+100x20'
+      - series: 'sk_agent_settlements_total{result="completed"}'
+        values: '0+9x20'
+      - series: 'sk_agent_settlements_total{result="expired"}'
+        values: '0+1x20'
+      - series: 'sk_agent_settlements_total{result="cancelled"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ScholarSubmitBurn
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ScholarProviderDegraded
+        exp_alerts:
+          - exp_labels: { operation: llm.request, provider: openai, severity: warning }
+            exp_annotations: { summary: "Elevated model routing or scholarly search failures" }
+      - eval_time: 20m
+        alertname: ScholarAgentSettlementFailures
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "More than five percent of observed settlements failed or expired" }

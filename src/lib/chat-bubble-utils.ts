@@ -14,9 +14,9 @@ export function looksLikeWorkflowPlanJson(content: string): boolean {
   return false
 }
 
-export function bubbleAfterPlanIntercept(raw: string, lang: Lang): string {
+export function bubbleAfterPlanIntercept(raw: string, lang: Lang, persistCanvas = true): string {
   if (!looksLikeWorkflowPlanJson(raw) && !/^\s*```(?:json)?\s*[\[{]/i.test(raw.trim())) {
-    return processScholarCanvasIntercept(raw, lang)
+    return processScholarCanvasIntercept(raw, lang, persistCanvas)
   }
   const p = useAgentStore.getState().providers.active
   const hit = interceptWorkflowPlanInAssistantBubble(raw, {
@@ -24,13 +24,13 @@ export function bubbleAfterPlanIntercept(raw: string, lang: Lang): string {
     model: p.model,
     baseUrl: p.baseUrl,
   })
-  if (!hit || hit.planned.length === 0) return processScholarCanvasIntercept(raw, lang)
+  if (!hit || hit.planned.length === 0) return processScholarCanvasIntercept(raw, lang, persistCanvas)
   const cleaned = hit.cleanedText.trim()
-  if (cleaned.length > 0) return processScholarCanvasIntercept(cleaned, lang)
+  if (cleaned.length > 0) return processScholarCanvasIntercept(cleaned, lang, persistCanvas)
   return dictionary[lang]["chat.workflowRunningPlaceholder"]
 }
 
-function processScholarCanvasIntercept(raw: string, lang: Lang): string {
+function processScholarCanvasIntercept(raw: string, lang: Lang, persist: boolean): string {
   const hit = interceptScholarCanvasInAssistantBubble(raw)
   if (!hit) return raw
 
@@ -38,6 +38,7 @@ function processScholarCanvasIntercept(raw: string, lang: Lang): string {
     title: hit.title,
     content: hit.content,
     complete: hit.hasCompleteTag,
+    persist,
   })
 
   const placeholder = buildCanvasChatPlaceholder(hit.title, lang, !hit.hasCompleteTag, hit.content.length)

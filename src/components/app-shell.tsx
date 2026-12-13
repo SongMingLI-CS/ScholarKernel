@@ -2,6 +2,8 @@
 
 import { memo, useEffect } from "react"
 import { AnimatePresence, motion } from "framer-motion"
+import { useSearchParams } from "next/navigation"
+import dynamic from "next/dynamic"
 import { Menu } from "lucide-react"
 
 import { AuthProvider } from "@/components/auth-provider"
@@ -19,6 +21,8 @@ import { ToastHost } from "@/components/toast-host"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useAgentStore, type PanelId } from "@/store/useAgentStore"
+
+const CollaborativeCanvas = dynamic(() => import("./collaborative-canvas").then(m => m.CollaborativeCanvas), { ssr: false })
 
 function PanelBody({ panel }: { panel: PanelId }) {
   switch (panel) {
@@ -38,6 +42,7 @@ function PanelBody({ panel }: { panel: PanelId }) {
 }
 
 export const AppShell = memo(function AppShell() {
+  const sharedId = useSearchParams().get("canvas")
   const active = useAgentStore((s) => s.ui.activePanel)
   const mobileNavOpen = useAgentStore((s) => s.ui.sidebarDrawerOpen)
   const setMobileNavOpen = useAgentStore((s) => s.actions.setSidebarDrawerOpen)
@@ -61,6 +66,7 @@ export const AppShell = memo(function AppShell() {
   return (
     <AuthProvider>
     <LoginGate>
+      {sharedId && process.env.NEXT_PUBLIC_COLLAB_URL ? <CollaborativeCanvas id={sharedId} /> : <>
       <LearningStudioLaunch />
       <OnboardingWizard>
       <div className="relative h-screen w-full overflow-hidden bg-background text-foreground">
@@ -120,6 +126,7 @@ export const AppShell = memo(function AppShell() {
       <ToastHost />
     </div>
       </OnboardingWizard>
+      </>}
     </LoginGate>
     </AuthProvider>
   )

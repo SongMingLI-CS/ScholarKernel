@@ -57,8 +57,7 @@ export function assertEncryptionSecretForProduction(): void {
   resolveEncryptionSecret()
 }
 
-function deriveKey(): Buffer {
-  const secret = resolveEncryptionSecret()
+function deriveKey(secret: string): Buffer {
   const cached = derivedKeyCache.get(secret)
   if (cached) return cached
 
@@ -69,37 +68,116 @@ function deriveKey(): Buffer {
   return derived
 }
 
-/** AES-256-GCM encrypt plaintext for database persistence */
-export function encryptForStorage(plaintext: string): string {
-  const key = deriveKey()
+type Envelope = EncryptedBlob & { keyVersion: string; encryptedDek: string }
+
+function seal(plaintext: Buffer, key: Buffer, aad: string): EncryptedBlob {
   const iv = randomBytes(IV_LEN)
   const cipher = createCipheriv(ALGO, key, iv)
-  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()])
-  const tag = cipher.getAuthTag()
-  const blob: EncryptedBlob = {
-    iv: iv.toString("base64"),
-    tag: tag.toString("base64"),
-    data: encrypted.toString("base64"),
-  }
-  return JSON.stringify(blob)
+  cipher.setAAD(Buffer.from(aad))
+  const data = Buffer.concat([cipher.update(plaintext), cipher.final()])
+  return { iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64") }
 }
 
-/** AES-256-GCM decrypt database ciphertext */
-export function decryptFromStorage(stored: string): string {
-  let blob: EncryptedBlob
+function open(blob: EncryptedBlob, key: Buffer, aad = "") {
+  if (!blob || typeof blob.iv !== "string" || typeof blob.tag !== "string" || typeof blob.data !== "string") {
+    throw new Error("InvalidEncryptedPayload")
+  }
+  const iv = Buffer.from(blob.iv, "base64")
+  const tag = Buffer.from(blob.tag, "base64")
+  if (iv.length !== IV_LEN || tag.length !== 16) throw new Error("InvalidEncryptedPayload")
+  const decipher = createDecipheriv(ALGO, key, iv)
+  decipher.setAAD(Buffer.from(aad))
+  decipher.setAuthTag(tag)
+  return Buffer.concat([decipher.update(Buffer.from(blob.data, "base64")), decipher.final()])
+}
+
+function readBlob(stored: string): EncryptedBlob | Envelope {
   try {
-    blob = JSON.parse(stored) as EncryptedBlob
+    const blob = JSON.parse(stored)
+    if (!blob || typeof blob !== "object") throw new Error()
+    if ("keyVersion" in blob || "encryptedDek" in blob) {
+      if (typeof blob.keyVersion !== "string" || typeof blob.encryptedDek !== "string") throw new Error()
+    }
+    return blob
   } catch {
     throw new Error("InvalidEncryptedPayload")
   }
-  if (!blob.iv || !blob.tag || !blob.data) throw new Error("InvalidEncryptedPayload")
+}
 
-  const key = deriveKey()
-  const decipher = createDecipheriv(ALGO, key, Buffer.from(blob.iv, "base64"))
-  decipher.setAuthTag(Buffer.from(blob.tag, "base64"))
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(blob.data, "base64")),
-    decipher.final(),
-  ])
-  return decrypted.toString("utf8")
+function activeVersion() {
+  const version = process.env.ENCRYPTION_KEY_VERSION?.trim() || "v1"
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(version)) throw new Error("InvalidEncryptionKeyVersion")
+  return version
+}
+
+function master(version: string) {
+  if (version === activeVersion()) return deriveKey(resolveEncryptionSecret())
+  const previous = JSON.parse(process.env.ENCRYPTION_PREVIOUS_KEYS || "{}")
+  if (!Object.hasOwn(previous, version) || typeof previous[version] !== "string" || !previous[version].trim()) {
+    throw new Error("MissingEncryptionKeyVersion")
+  }
+  return deriveKey(previous[version].trim())
+}
+
+function envelope(plaintext: string, keyVersion: string, encryptedDek: string, dek: Buffer) {
+  const payload = seal(Buffer.from(plaintext), dek, JSON.stringify([keyVersion, encryptedDek]))
+  return JSON.stringify({ keyVersion, encryptedDek, ...payload })
+}
+
+function decryptEnvelope(blob: Envelope, dek: Buffer) {
+  try {
+    return open(blob, dek, JSON.stringify([blob.keyVersion, blob.encryptedDek])).toString("utf8")
+  } finally {
+    dek.fill(0)
+  }
+}
+
+/** Synchronous local provider for existing server callers. New writes use one random DEK per payload. */
+export function encryptForStorage(plaintext: string): string {
+  const version = activeVersion()
+  const dek = randomBytes(KEY_LEN)
+  try {
+    const wrapped = seal(dek, master(version), version)
+    return envelope(plaintext, version, Buffer.from(JSON.stringify(wrapped)).toString("base64"), dek)
+  } finally {
+    dek.fill(0)
+  }
+}
+
+export function decryptFromStorage(stored: string): string {
+  const blob = readBlob(stored)
+  if (!("keyVersion" in blob)) {
+    const key = deriveKey(resolveEncryptionSecret())
+    try {
+      return open(blob, key).toString("utf8")
+    } catch (error) {
+      // Unversioned ciphertext predates the envelope format. Its original key is v1.
+      if (activeVersion() === "v1" || !process.env.ENCRYPTION_PREVIOUS_KEYS) throw error
+      return open(blob, master("v1")).toString("utf8")
+    }
+  }
+  const wrapped = JSON.parse(Buffer.from(blob.encryptedDek, "base64").toString())
+  return decryptEnvelope(blob, open(wrapped, master(blob.keyVersion), blob.keyVersion))
+}
+
+export async function encryptRuntimeSecret(plaintext: string) {
+  const provider = process.env.KMS_PROVIDER?.trim() || "local"
+  if (provider === "local") return encryptForStorage(plaintext)
+  const { kmsProvider } = await import("./kms")
+  const kms = kmsProvider(provider)
+  const dek = randomBytes(KEY_LEN)
+  try {
+    return envelope(plaintext, kms.keyVersion, await kms.wrap(dek), dek)
+  } finally {
+    dek.fill(0)
+  }
+}
+
+export async function decryptRuntimeSecret(stored: string) {
+  const blob = readBlob(stored)
+  if (!("keyVersion" in blob) || !blob.keyVersion.includes(":")) return decryptFromStorage(stored)
+  const { kmsProvider } = await import("./kms")
+  const kms = kmsProvider(blob.keyVersion.split(":")[0])
+  if (kms.keyVersion !== blob.keyVersion) throw new Error("UnexpectedKmsKey")
+  return decryptEnvelope(blob, await kms.unwrap(blob.encryptedDek))
 }

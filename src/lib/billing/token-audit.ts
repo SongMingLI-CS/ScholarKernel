@@ -1,42 +1,63 @@
+import { randomUUID } from "node:crypto"
 import type { Prisma } from "../../../generated/prisma/client"
 
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
-import { calculateTokenCost, DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
-import type { RecordTokenUsageInput } from "./token-usage-bridge"
+import { calculateTokenCost, calculateTokenCostMicroUsd, DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
+import { debitLateJobUsage, lockBillingAccount } from "./ledger"
+import { UsageAccountingError, type RecordTokenUsageInput } from "./token-usage-bridge"
 
 export type { RecordTokenUsageInput } from "./token-usage-bridge"
 export { extractUsageCounts } from "./token-usage-bridge"
 
 export async function ensureUserBilling(userId: string) {
-  return prisma.userBilling.upsert({
-    where: { userId },
-    create: { userId, tokenQuota: DEFAULT_FREE_TOKEN_QUOTA, tokenUsed: 0, totalSpent: 0 },
-    update: {},
+  return withPersonalOrganization(userId, async tx => {
+    const account = await tx.userBilling.findUnique({ where: { userId } })
+    if (account) return account
+    await tx.userBilling.createMany({
+      data: [{ userId, tokenQuota: DEFAULT_FREE_TOKEN_QUOTA }], skipDuplicates: true,
+    })
+    return tx.userBilling.findUniqueOrThrow({ where: { userId } })
   })
 }
 
 export async function recordTokenUsage(input: RecordTokenUsageInput): Promise<void> {
-  const inputTokens = Math.max(0, Math.floor(input.inputTokens))
-  const outputTokens = Math.max(0, Math.floor(input.outputTokens))
+  const normalize = (count: number) => Number.isFinite(count) ? Math.min(1_000_000_000, Math.max(0, Math.floor(count))) : 0
+  const inputTokens = normalize(input.inputTokens)
+  const outputTokens = normalize(input.outputTokens)
   const totalTokens = inputTokens + outputTokens
   if (totalTokens <= 0) return
 
   const calculatedCost = calculateTokenCost(input.modelUsed, inputTokens, outputTokens)
+  const calculatedCostMicroUsd = calculateTokenCostMicroUsd(input.modelUsed, inputTokens, outputTokens)
 
-  await prisma.$transaction(async (tx) => {
-    await ensureUserBillingInTx(tx, input.userId)
-    await tx.tokenAuditLog.create({
-      data: {
-        userId: input.userId,
-        jobId: input.jobId ?? null,
-        modelUsed: input.modelUsed,
-        inputTokens,
-        outputTokens,
-        calculatedCost,
-        ttftMs: input.ttftMs ?? null,
-      },
-    })
+  await withPersonalOrganization(input.userId, async tx => {
+    if (input.idempotencyKey) await lockBillingAccount(tx, input.userId)
+    else await ensureUserBillingInTx(tx, input.userId)
+
+    const data = {
+      userId: input.userId, jobId: input.jobId ?? null, executionAttempt: input.executionAttempt ?? null,
+      idempotencyKey: input.idempotencyKey ?? null, modelUsed: input.modelUsed, inputTokens, outputTokens,
+      calculatedCost, calculatedCostMicroUsd, ttftMs: input.ttftMs ?? null,
+    }
+    if (input.idempotencyKey) {
+      const inserted = await tx.tokenAuditLog.createMany({ data: [data], skipDuplicates: true })
+      if (!inserted.count) {
+        const prior = await tx.tokenAuditLog.findUniqueOrThrow({ where: { idempotencyKey: input.idempotencyKey } })
+        if (prior.userId !== data.userId || prior.jobId !== data.jobId || prior.executionAttempt !== data.executionAttempt ||
+            prior.modelUsed !== data.modelUsed || prior.inputTokens !== inputTokens || prior.outputTokens !== outputTokens) {
+          throw new Error("UsageIdempotencyConflict")
+        }
+        return
+      }
+    } else {
+      await tx.tokenAuditLog.create({ data })
+    }
+    if (input.jobId && input.executionAttempt !== undefined && input.idempotencyKey) {
+      await debitLateJobUsage(tx, {
+        userId: input.userId, jobId: input.jobId, executionAttempt: input.executionAttempt,
+      }, calculatedCostMicroUsd, input.idempotencyKey)
+    }
     await tx.userBilling.update({
       where: { userId: input.userId },
       data: {
@@ -55,16 +76,29 @@ async function ensureUserBillingInTx(tx: Prisma.TransactionClient, userId: strin
   })
 }
 
-/** 异步触发审计写入，不阻塞主流程 */
 export function recordTokenUsageAsync(input: RecordTokenUsageInput): void {
-  void recordTokenUsage(input).catch((err) => {
-    console.error("[billing] recordTokenUsage failed:", err)
+  void recordTokenUsage(input).catch(() => {
+    console.error("[billing] legacy token audit write failed")
   })
 }
 
-export function createTokenUsageRecorder(userId: string, jobId?: string) {
-  const record = (input: Omit<RecordTokenUsageInput, "userId" | "jobId">) => {
-    recordTokenUsageAsync({ userId, jobId, ...input })
+export function createTokenUsageRecorder(userId: string, jobId?: string, executionAttempt?: number) {
+  let writeFailed = false
+  const record = async (input: Omit<RecordTokenUsageInput, "userId" | "jobId">) => {
+    const entry = { ...input, userId, jobId, executionAttempt, idempotencyKey: input.idempotencyKey ?? `audit:${randomUUID()}` }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await recordTokenUsage(entry)
+        return
+      } catch {
+        if (attempt >= 3) {
+          writeFailed = true
+          console.error("[billing] token audit write failed after retries", jobId, executionAttempt)
+          throw new UsageAccountingError()
+        }
+        await new Promise(resolve => setTimeout(resolve, 50 * attempt))
+      }
+    }
   }
-  return { record }
+  return { record, assertHealthy() { if (writeFailed) throw new UsageAccountingError() } }
 }

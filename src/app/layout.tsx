@@ -1,3 +1,4 @@
+import { connection } from "next/server"
 import type { Metadata } from "next"
 import type { ReactNode } from "react"
 
@@ -9,7 +10,8 @@ export const metadata: Metadata = {
   description: "Privacy-first, edge-cloud collaborative productivity terminal.",
 }
 
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
+  await connection()
   return (
     <html lang="zh-CN" suppressHydrationWarning={true}>
       <body className="h-screen overflow-hidden bg-background font-sans text-foreground antialiased">

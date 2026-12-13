@@ -41,6 +41,7 @@ function getState(userId: string) {
 }
 
 vi.mock("@/lib/auth-user", () => ({
+  DEFAULT_USER_ID: "default_user_id",
   resolveUserIdFromRequest: vi.fn(async () => "user-billing-test"),
 }))
 
@@ -54,18 +55,35 @@ vi.mock("@/lib/agent-jobs", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userBilling: {
-      upsert: vi.fn(async ({ where }: { where: { userId: string }; create?: { userId: string } }) => {
+      upsert: vi.fn(async ({ where }: { where: { userId: string } }) => {
         getState(where.userId)
         const s = getState(where.userId)
-        return {
-          userId: where.userId,
-          tokenUsed: s.tokenUsed,
-          tokenQuota: s.tokenQuota,
-          totalSpent: s.totalSpent,
-          updatedAt: new Date(),
-        }
+        return { userId: where.userId, ...s, updatedAt: new Date() }
       }),
+      update: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { userId: string }
+          data: { tokenUsed?: { increment: number }; totalSpent?: { increment: number } }
+        }) => {
+          const s = getState(where.userId)
+          if (data.tokenUsed?.increment) s.tokenUsed += data.tokenUsed.increment
+          if (data.totalSpent?.increment) s.totalSpent += data.totalSpent.increment
+          return { userId: where.userId, ...s, updatedAt: new Date() }
+        }
+      ),
+      findUnique: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        billingState.has(where.userId) ? { userId: where.userId, ...getState(where.userId) } : null),
+      createMany: vi.fn(async ({ data }: { data: { userId: string }[] }) => {
+        for (const row of data) getState(row.userId)
+      }),
+      findUniqueOrThrow: vi.fn(async ({ where }: { where: { userId: string } }) =>
+        ({ userId: where.userId, ...getState(where.userId) })),
     },
     tokenAuditLog: {
       create: vi.fn(async ({ data }: { data: { userId: string; inputTokens: number; outputTokens: number; calculatedCost: number } }) => {
@@ -75,50 +93,6 @@ vi.mock("@/lib/prisma", () => ({
       }),
       findMany: vi.fn(async () => []),
     },
-    $transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => {
-      const tx = {
-        userBilling: {
-          upsert: vi.fn(async ({ where }: { where: { userId: string } }) => {
-            getState(where.userId)
-            const s = getState(where.userId)
-            return { userId: where.userId, ...s, updatedAt: new Date() }
-          }),
-          update: vi.fn(
-            async ({
-              where,
-              data,
-            }: {
-              where: { userId: string }
-              data: { tokenUsed?: { increment: number }; totalSpent?: { increment: number } }
-            }) => {
-              const s = getState(where.userId)
-              if (data.tokenUsed?.increment) s.tokenUsed += data.tokenUsed.increment
-              if (data.totalSpent?.increment) s.totalSpent += data.totalSpent.increment
-              return { userId: where.userId, ...s, updatedAt: new Date() }
-            }
-          ),
-        },
-        tokenAuditLog: {
-          create: vi.fn(
-            async ({
-              data,
-            }: {
-              data: {
-                userId: string
-                inputTokens: number
-                outputTokens: number
-                calculatedCost: number
-              }
-            }) => {
-              const s = getState(data.userId)
-              s.auditCount += 1
-              return { id: `audit-${s.auditCount}`, ...data, createdAt: new Date() }
-            }
-          ),
-        },
-      }
-      return cb(tx)
-    }),
   },
 }))
 
@@ -168,6 +142,7 @@ describe("quota circuit breaker", () => {
   })
 
   it("intercepts agent run before LLM dispatch", async () => {
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "1")
     const s = getState("user-billing-test")
     s.tokenUsed = DEFAULT_FREE_TOKEN_QUOTA
 

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
+import { authMode } from "@/lib/auth/config"
 
 export const AUTH_SESSION_COOKIE = "sk_session"
 export const AUTHENTICATED_USER_ID = "primary_user"
@@ -16,14 +17,14 @@ function readSessionSecret(): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function readAuthenticatedUserId(): string {
+export function readAuthenticatedUserId(): string {
   const raw = process.env.AUTH_USER_ID
   const trimmed = typeof raw === "string" ? raw.trim() : ""
   return trimmed.length > 0 ? trimmed : AUTHENTICATED_USER_ID
 }
 
 export function isAuthEnabled(): boolean {
-  return Boolean(readAuthPassword())
+  return authMode() !== "open"
 }
 
 function assertSessionSecretConfigured() {

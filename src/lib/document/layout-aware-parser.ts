@@ -19,6 +19,7 @@ export type LayoutParseResult = {
   warnings: string[]
   chunks: AcademicChunk[]
   ragContext: string
+  layoutBlocks?: LayoutTextBlock[]
 }
 
 export type ExternalLayoutParserRequest = {
@@ -104,16 +105,15 @@ async function callExternalLayoutParser(
 
     const signal = AbortSignal.timeout(timeoutMs)
 
-    let res: Response
-    try {
-      const body = new FormData()
-      body.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename)
-      res = await fetch(url, { method: "POST", headers, body, signal })
-    } catch (firstError) {
-      // 服务端不接受 multipart 时退回 base64 JSON；但若已经超时/取消，不再重试
-      if (signal.aborted) throw firstError
+    const body = new FormData()
+    body.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename)
+    let res = await fetch(url, { method: "POST", headers, body, signal, redirect: "error" })
+    // 仅明确拒绝 multipart 时才切换格式；未知网络错误可能意味着对方已接收文件。
+    if (res.status === 415 && !signal.aborted) {
+      await res.body?.cancel()
+      signal.throwIfAborted()
       res = await fetch(url, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: { ...headers, "content-type": "application/json" },
         body: JSON.stringify({
           filename,
@@ -135,11 +135,17 @@ async function callExternalLayoutParser(
     }
     const text = (data.text ?? data.markdown ?? "").trim()
     if (!text) return null
-    return { text, blocks: data.blocks }
-  } catch (e) {
-    const msg = e instanceof Error ? `${e.name}:${e.message}` : String(e)
-    console.warn(`[layout-parser] external parser failed, falling back to local (${msg})`)
-    warnings.push(`ExternalParserUnavailable:${msg}`)
+    const blocks = Array.isArray(data.blocks) ? data.blocks.filter(b =>
+      b && typeof b.text === "string" && Number.isInteger(b.page) && b.page > 0 &&
+      (Number.isFinite(b.x) && Number.isFinite(b.y) ||
+       (Array.isArray(b.bbox) && b.bbox.length === 4 && b.bbox.every(Number.isFinite)))
+    ).map(b => ({ ...b, x: b.x ?? b.bbox![0], y: b.y ?? b.bbox![1] })) : undefined
+    return { text, blocks }
+  } catch (error) {
+    // Provider errors may echo document text, signed URLs or request headers.
+    const timeout = error instanceof Error && (error.name === "TimeoutError" || error.message === "ExternalParser:timeout")
+    console.warn("[layout-parser] external parser unavailable; using local extraction")
+    warnings.push(timeout ? "ExternalParserUnavailable:timeout" : "ExternalParserUnavailable")
     return null
   }
 }
@@ -186,6 +192,7 @@ function finalizeParseResult(input: {
     warnings: input.warnings,
     chunks,
     ragContext: formatAcademicChunksForContext(chunks),
+    layoutBlocks: input.layoutBlocks,
   }
 }
 
@@ -193,11 +200,12 @@ export async function parseLayoutAwareDocument(input: {
   buffer: Buffer
   filename: string
   mimeType?: string
+  localOnly?: boolean
 }): Promise<LayoutParseResult> {
   const warnings: string[] = []
   const format = detectFormat(input.filename, input.mimeType)
 
-  const external = await callExternalLayoutParser(input.buffer, input.filename, input.mimeType, warnings)
+  const external = input.localOnly ? null : await callExternalLayoutParser(input.buffer, input.filename, input.mimeType, warnings)
   if (external?.text) {
     // 外部解析器已产出最终阅读顺序：只在有坐标块时按栏重排，禁止纯文本启发式再次改写。
     const reordered = applyColumnReorder(external.text, external.blocks)

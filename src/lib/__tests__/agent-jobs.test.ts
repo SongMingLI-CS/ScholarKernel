@@ -9,6 +9,8 @@ const { create, findFirst, findUnique, update } = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     agentJob: { create, findFirst, findUnique, update },
   },
 }))
@@ -64,11 +66,13 @@ describe("agent-jobs", () => {
     )
   })
 
-  it("getAgentJobForUser scopes by userId", async () => {
+  it("getAgentJobForUser scopes by userId and omits uncommitted results", async () => {
     findFirst.mockResolvedValueOnce({ id: "j1", userId: "u1" })
     const job = await getAgentJobForUser("j1", "u1")
     expect(job?.id).toBe("j1")
-    expect(findFirst).toHaveBeenCalledWith({ where: { id: "j1", userId: "u1" } })
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: "j1", userId: "u1" }, omit: { pendingResult: true },
+    })
   })
 
   it("completeAgentJob sets done status", async () => {

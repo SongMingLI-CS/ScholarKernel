@@ -17,19 +17,13 @@ type PendingGate = {
   resolve: (decision: HumanInterventionDecision) => void
   reject: (err: Error) => void
   createdAt: number
-  /**
-   * 挂起该断点的用户。生产路径上 sessionId 就是 jobId（`agent/jobs/route.ts`
-   * 的 `interventionSessionId: job.id`），而 jobId 不是能力令牌 —— 它会出现在
-   * 会话列表、日志、错误信息里。没有归属校验时，任何拿到别人 jobId 的登录用户
-   * 都能替对方点「批准 / 改道」，并把自己的指令注入对方的审稿流程。
-   * 缺省（undefined）表示无用户上下文的服务端内部调用，保持旧行为。
-   */
   ownerId?: string
 }
 
+// Browser-only local Ollama runs have no server job. Server workers persist questions in PostgreSQL.
 const gates = new Map<string, PendingGate>()
 
-/** 注册挂起等待；由 intervention API 或测试 resolve。 */
+/** Used only by the local executor and its in-tab panel. */
 export function waitForHumanIntervention(
   sessionId: string,
   nodeId: string,
