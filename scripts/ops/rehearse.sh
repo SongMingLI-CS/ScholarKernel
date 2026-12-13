@@ -93,5 +93,17 @@ for _ in {1..80}; do
 done
 [[ "$(engine inspect --format '{{.State.Health.Status}}' "$victim")" == healthy ]]
 probe "$(port 1)" "$(port 2)"
+# Exercise only this drill's consumers. Losing a worker must not make Web
+# unavailable. After the last heartbeat expires /worker must be non-green.
+mapfile -t workers < <(dc ps -q --status running worker)
+[[ "${#workers[@]}" -eq 2 && -n "${workers[0]}" && -n "${workers[1]}" && "${workers[0]}" != "${workers[1]}" ]]
+consumers() { NEXT_PUBLIC_BASE_PATH="" node scripts/ops/probe-consumers.mjs "$1" "$(port 1)" "$(port 2)"; }
+consumers ready
+engine stop --time 30 "${workers[0]}" >/dev/null
+consumers ready
+engine stop --time 30 "${workers[1]}" >/dev/null
+consumers unavailable
+engine start "${workers[@]}" >/dev/null
+consumers ready
 [[ "$(dc ps -q --status running worker | wc -l)" -eq 2 ]]
-echo 'PASS: 2 Web / 2 Worker, loopback readiness, Web restart and restore to sibling database.'
+echo 'PASS: 2 Web / 2 Worker, loopback readiness, Web restart, consumer outage/recovery and restore to sibling database.'
