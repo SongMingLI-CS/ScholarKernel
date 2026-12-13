@@ -8,7 +8,7 @@ import { canDispatchAgentJobs, dispatchAgentJob } from "@/lib/agent-queue"
 import { jsonQuotaExceeded, QuotaExceededError } from "@/lib/billing/quota-gate"
 
 export const runtime = "nodejs"
-export const maxDuration = 600
+export const maxDuration = 300
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const userId = await resolveUserIdFromRequest(req)
