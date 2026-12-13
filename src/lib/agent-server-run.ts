@@ -50,6 +50,15 @@ export async function runAgentOnServer(
   input: AgentRunInput,
   hooks?: AgentExecutorHooks
 ) {
+  // One span per execution attempt, including retrieval, stream consumption
+  // and billing. Queue wait and client transport are outside this boundary.
+  return traced("agent.run", {
+    queued: !!input.jobId, resumed: !!(input.checkpoint || input.peerReviewCheckpoint),
+    projectRetrieval: !!(input.userId && input.projectId),
+  }, () => executeAgent(input, hooks))
+}
+
+async function executeAgent(input: AgentRunInput, hooks?: AgentExecutorHooks) {
   const envKeys = runtimeKeysFromEnv()
   const runtimeKeys = restrictModelKeys(mergeRuntimeKeysForServer(input.runtimeKeys, envKeys), input.allowedProviders ?? [])
   const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId, input.executionAttempt) : null

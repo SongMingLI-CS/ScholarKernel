@@ -1,7 +1,7 @@
 import { appPath } from "@/lib/app-path"
 import type { AcademicSearchHit } from "./search-tool"
 
-export function verifyCitations(text: string, sources: AcademicSearchHit[]) {
+export function citationChecks(text: string, sources: AcademicSearchHit[]) {
   const checked = new Map<string, boolean>()
   const ids = new Set(sources.map((hit, index) => hit.source_id || String(index + 1)))
   const dois = new Set(sources.map(hit => (hit.doi || hit.url.match(/10\.\d{4,9}\/\S+/i)?.[0])?.toLowerCase()))
@@ -24,6 +24,11 @@ export function verifyCitations(text: string, sources: AcademicSearchHit[]) {
   for (const match of prose.matchAll(/(?:^|\n)\s*(?:[-*]\s*)?\[\d+\]\s*\[([^\]]+)\]\(/g)) {
     checked.set(match[1], titles.has(normalizeTitle(match[1])))
   }
+  return checked
+}
+
+export function verifyCitations(text: string, sources: AcademicSearchHit[]) {
+  const checked = citationChecks(text, sources)
   const unsupported = Array.from(checked).filter(([, valid]) => !valid).map(([key]) => key)
   return { checked: checked.size, unsupported, score: checked.size ? 1 - unsupported.length / checked.size : 1 }
 }
