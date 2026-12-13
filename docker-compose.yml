@@ -33,15 +33,24 @@ services:
         DEBIAN_MIRROR: ${DEBIAN_MIRROR:-http://deb.debian.org}
         NEXT_PUBLIC_BASE_PATH: ${NEXT_PUBLIC_BASE_PATH:-}
         NEXT_PUBLIC_COLLAB_URL: ${NEXT_PUBLIC_COLLAB_URL:-}
-    env_file: .env
+    # Owner DSN is only present in this one-shot service. No runtime API keys.
+    environment:
+      DATABASE_URL: ${MIGRATION_DATABASE_URL:-${DIRECT_URL:-${DATABASE_URL:?Set DATABASE_URL}}}
     depends_on:
       scholarkernel-db:
         condition: service_healthy
     restart: "no"
   worker: &worker
     build: {context: ., target: worker, args: *args}
-    env_file: .env
-    environment:
+    env_file: ${SK_ENV_FILE:-.env}
+    # env_file also contains host-only settings. Do not forward administrative
+    # credentials or a different role's DSN to Web / Worker / collaboration.
+    environment: &runtime
+      MIGRATION_DATABASE_URL: ""
+      DIRECT_URL: ""
+      POSTGRES_PASSWORD: ""
+      WORKER_DATABASE_URL: ""
+      DATABASE_URL: ${WORKER_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL}}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
     depends_on:
       migrate:
@@ -50,19 +59,28 @@ services:
         condition: service_healthy
     restart: unless-stopped
     stop_grace_period: 10m
+  maintenance:
+    <<: *worker
+    profiles: [maintenance]
+    command: ["node", "--import", "tsx", "scripts/cleanup-retention.ts"]
+    restart: "no"
   collaboration:
     <<: *worker
-    command: ["./node_modules/.bin/tsx", "src/collaboration/index.ts"]
+    environment: &web_runtime
+      <<: *runtime
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+    command: ["node", "--import", "tsx", "src/collaboration/index.ts"]
     ports: ["127.0.0.1:1234:1234"]
     profiles: [collaboration]
   scholarkernel-web:
     <<: *worker
+    environment: *web_runtime
     build: {context: ., target: runner, args: *args}
-    ports: ["127.0.0.1:3001:3000"]
+    ports: ["127.0.0.1:${SK_WEB_PORT-3001}:3000"]
     stop_grace_period: 30s
     mem_limit: 1g
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000${NEXT_PUBLIC_BASE_PATH:-}/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000'+(process.env.NEXT_PUBLIC_BASE_PATH||'')+'/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 10

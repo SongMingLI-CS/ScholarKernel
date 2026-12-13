@@ -19,14 +19,17 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "db:push": "prisma db push",
-    "db:migrate": "prisma migrate deploy",
+    "db:migrate": "node --import tsx scripts/ops/vector-index.ts --check-sql && prisma migrate deploy && npm run db:verify-vector",
     "db:migrate:dev": "prisma migrate dev",
     "postinstall": "prisma generate",
-    "worker": "tsx src/worker/index.ts",
-    "collab": "tsx src/collaboration/index.ts",
-    "eval": "tsx evals/run.ts",
-    "rotate:keys": "tsx scripts/rotate-keys.ts",
-    "cleanup:retention": "tsx scripts/cleanup-retention.ts"
+    "worker": "node --import tsx src/worker/index.ts",
+    "collab": "node --import tsx src/collaboration/index.ts",
+    "eval": "node --import tsx evals/run.ts",
+    "rotate:keys": "node --import tsx scripts/rotate-keys.ts",
+    "cleanup:retention": "node --import tsx scripts/cleanup-retention.ts",
+    "db:verify-vector": "node --import tsx scripts/ops/vector-index.ts",
+    "ops:check": "node --import tsx scripts/ops/preflight.ts",
+    "ops:rehearse": "bash scripts/ops/rehearse.sh"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.71",

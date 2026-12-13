@@ -1,39 +1,22 @@
-import { prisma, closePrisma } from "../src/lib/prisma"
-import { decryptRuntimeSecret, encryptRuntimeSecret } from "../src/lib/crypto-server"
-import { audit } from "../src/lib/auth/audit"
+import { closePrisma } from "../src/lib/prisma"
+import { rotateRuntimeKeys } from "../src/lib/ops/rotation"
 
-async function rotate() {
-  let cursor: string | undefined
-  let updated = 0
-  let skipped = 0
-  for (;;) {
-    const page = await prisma.userSetting.findMany({
-      where: { runtimeKeys: { not: null }, userId: { gt: cursor } }, take: 50,
-      orderBy: { userId: "asc" }, select: { userId: true, runtimeKeys: true },
-    })
-    if (!page.length) break
-    for (const { userId, runtimeKeys } of page) {
-      cursor = userId
-      if (!runtimeKeys) continue
-      const rotated = await encryptRuntimeSecret(await decryptRuntimeSecret(runtimeKeys))
-      const changed = await prisma.$transaction(async tx => {
-        const result = await tx.userSetting.updateMany({
-          where: { userId, runtimeKeys }, data: { runtimeKeys: rotated },
-        })
-        if (result.count) {
-          await audit(tx, { orgId: userId, actorId: "system", resourceId: userId, resourceType: "UserSetting", action: "rotate" })
-        }
-        return result.count
-      })
-      if (changed) updated++
-      else skipped++
-    }
+async function run() {
+  const args = process.argv.slice(2)
+  if (args.length > 1 || (args[0] && !["--apply", "--verify"].includes(args[0]))) {
+    throw new Error("InvalidArguments")
   }
-  console.info("[key rotation]", { updated, skipped })
-  if (skipped) process.exitCode = 1
+  const apply = args[0] === "--apply"
+  if (apply && !(process.env.ENCRYPTION_SECRET ?? process.env.DATABASE_ENCRYPTION_KEY)?.trim()) {
+    // An operator must never re-encrypt a production setting with the local development fallback.
+    throw new Error("MissingMasterKey")
+  }
+  const summary = await rotateRuntimeKeys(apply)
+  console.info("[key rotation]", { mode: apply ? "apply" : "verify", ...summary })
+  if (summary.pending || summary.conflicts) process.exitCode = 1
 }
 
-rotate().catch(() => {
-  console.error("Key rotation failed. Retain prior keys and retry.")
+run().catch(() => {
+  console.error("Key rotation failed. Keep prior keys and inspect configuration before retrying.")
   process.exitCode = 1
 }).finally(closePrisma)

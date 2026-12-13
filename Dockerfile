@@ -20,7 +20,7 @@ CMD ["npm", "run", "db:migrate"]
 FROM builder AS worker
 ENV NODE_ENV=production
 USER node
-CMD ["./node_modules/.bin/tsx", "src/worker/index.ts"]
+CMD ["node", "--import", "tsx", "src/worker/index.ts"]
 
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app

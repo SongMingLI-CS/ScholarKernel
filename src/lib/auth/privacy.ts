@@ -13,19 +13,28 @@ async function deleteManuscripts(tx: Prisma.TransactionClient, where: Prisma.Lib
 }
 
 /** Persist deletion intents atomically; an S3 failure leaves the row for the next maintenance pass. */
-export async function drainObjectDeletions(keys?: string[]) {
-  const pending = await prisma.pendingObjectDeletion.findMany({
-    where: keys ? { key: { in: keys } } : {}, orderBy: { createdAt: "asc" }, take: 100,
-  })
-  for (const { key } of pending) {
-    try {
-      await objectStore().delete(key)
-      await prisma.pendingObjectDeletion.deleteMany({ where: { key } })
-    } catch {
-      console.warn("[privacy] Object deletion deferred for retry")
+export async function drainObjectDeletions(keys?: string[], queue = prisma.pendingObjectDeletion) {
+  const filter = keys ? { in: keys } : {}
+  // Walk past failed keys instead of retrying the same first page forever. New intents
+  // past the high-water mark are left to the next pass, even under continuous traffic.
+  const last = await queue.findFirst({ where: { key: filter }, orderBy: { key: "desc" }, select: { key: true } })
+  let cursor: string | undefined
+  while (last) {
+    const page = await queue.findMany({
+      where: { key: { ...filter, gt: cursor, lte: last.key } }, orderBy: { key: "asc" }, take: 100,
+    })
+    for (const { key, createdAt } of page) {
+      cursor = key
+      try {
+        await objectStore().delete(key)
+        await queue.deleteMany({ where: { key, createdAt } })
+      } catch {
+        console.warn("[privacy] Object deletion deferred for retry")
+      }
     }
+    if (page.length < 100 || cursor === last.key) break
   }
-  return prisma.pendingObjectDeletion.count({ where: keys ? { key: { in: keys } } : {} })
+  return queue.count({ where: { key: filter } })
 }
 
 export async function eraseAccount(userId: string, req: Request) {
@@ -50,14 +59,15 @@ export async function eraseAccount(userId: string, req: Request) {
 }
 
 export async function cleanupRetention(now = Date.now()) {
-  const tenants = await prisma.organization.findMany({
-    where: { retentionDays: { gt: 0 } }, select: { id: true, retentionDays: true },
-  })
-  for (const { id, retentionDays } of tenants) {
-    if (!retentionDays) continue
-    const before = new Date(now - retentionDays * 86_400_000)
+  const tenants = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM sk_retention_queue ORDER BY id`
+  for (const { id } of tenants) {
     await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT set_config('app.current_org_id', ${id}, true)`
+      // An administrator may have disabled expiry since the queue was enumerated.
+      const policy = await tx.organization.findUnique({ where: { id }, select: { retentionDays: true } })
+      if (!policy?.retentionDays || policy.retentionDays <= 0) return
+      const before = new Date(now - policy.retentionDays * 86_400_000)
       const keys = await deleteManuscripts(tx, {
         organizationId: id, updatedAt: { lt: before }, status: { notIn: ["processing", "queued"] },
       })
