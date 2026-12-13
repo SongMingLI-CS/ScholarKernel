@@ -12,6 +12,6 @@ export async function POST(req: Request) {
   if (typeof body?.projectId !== "string" || typeof body.query !== "string" || !body.query.trim() ||
       body.query.length > 4000 || (body.limit !== undefined && !Number.isSafeInteger(body.limit))) return jsonError("Invalid search", 400)
   const hits = await hybridSearch({ userId, projectId: body.projectId, query: body.query, limit: body.limit,
-    includeComparison: body.includeComparison === true })
+    includeComparison: body.includeComparison === true, signal: req.signal })
   return jsonOk({ hits })
 }

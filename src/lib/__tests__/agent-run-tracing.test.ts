@@ -46,3 +46,17 @@ it("includes failed attempts without swallowing a billing error", async () => {
   await expect(runAgentOnServer(input)).rejects.toThrow("billing failed")
   expect(calls.at(-1)).toBe("end")
 })
+
+it("does not retrieve or allocate a project budget for a greeting", async () => {
+  await runAgentOnServer({ ...input, userInput: "你好！" })
+  expect(search).not.toHaveBeenCalled()
+  expect(trace).toHaveBeenCalledWith("agent.run", expect.objectContaining({ projectRetrieval: false }), expect.any(Function))
+})
+
+it("passes the actual caller signal and a smaller ordinary-answer candidate budget", async () => {
+  const controller = new AbortController()
+  await runAgentOnServer({ ...input, signal: controller.signal })
+  expect(search).toHaveBeenCalledWith(expect.objectContaining({ limit: 8, signal: controller.signal }))
+  await runAgentOnServer({ ...input, userInput: "对比这两篇论文" })
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 16 }))
+})

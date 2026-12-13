@@ -1,6 +1,7 @@
 import { createModelPolicy, restrictModelKeys } from "@/lib/llm/model-router"
 import { searchScholarlySources } from "@/lib/tools/scholarly-sources"
 import { traced } from "@/lib/trace"
+import { projectLookupLimit } from "@/lib/retrieval/project-context"
 import { calculateTokenCostMicroUsd } from "@/lib/billing/token-pricing"
 import { createFileTool } from "@/lib/tools/file-tool"
 import { AgentExecutor } from "@/lib/agent-executor"
@@ -52,21 +53,24 @@ export async function runAgentOnServer(
 ) {
   // One span per execution attempt, including retrieval, stream consumption
   // and billing. Queue wait and client transport are outside this boundary.
+  input.signal?.throwIfAborted()
+  const limit = input.userId && input.projectId ? projectLookupLimit(input.userInput) : 0
   return traced("agent.run", {
-    queued: !!input.jobId, resumed: !!(input.checkpoint || input.peerReviewCheckpoint),
-    projectRetrieval: !!(input.userId && input.projectId),
-  }, () => executeAgent(input, hooks))
+    queued: !!input.jobId, resumed: !!(input.checkpoint?.nodes?.length || input.checkpoint?.completed.size || input.peerReviewCheckpoint),
+    projectRetrieval: limit > 0,
+  }, () => executeAgent(input, limit, hooks))
 }
 
-async function executeAgent(input: AgentRunInput, hooks?: AgentExecutorHooks) {
+async function executeAgent(input: AgentRunInput, limit: number, hooks?: AgentExecutorHooks) {
   const envKeys = runtimeKeysFromEnv()
   const runtimeKeys = restrictModelKeys(mergeRuntimeKeysForServer(input.runtimeKeys, envKeys), input.allowedProviders ?? [])
   const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId, input.executionAttempt) : null
 
-  const projectSources = input.userId && input.projectId
+  const projectSources = limit && input.userId && input.projectId
     ? await (await import("@/lib/retrieval/hybrid-search")).hybridSearch({
-        userId: input.userId, projectId: input.projectId, query: input.userInput, limit: 60,
+        userId: input.userId, projectId: input.projectId, query: input.userInput, limit, signal: input.signal,
       }) : undefined
+  input.signal?.throwIfAborted()
   const executor = new AgentExecutor(
     {
       localFileTool: createFileTool(),

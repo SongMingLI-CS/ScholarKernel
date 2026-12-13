@@ -1,3 +1,5 @@
+import { trace } from "@opentelemetry/api"
+import { projectEvidence } from "@/lib/retrieval/project-context"
 import { linkProjectCitations, verifyCitations } from "@/lib/tools/citation-verifier"
 import { generateText, tool, zodSchema, type ToolSet } from "ai"
 import { createAnthropic } from "@ai-sdk/anthropic"
@@ -629,11 +631,15 @@ export class AgentExecutor {
     }
 
     const results: Array<{ id: string; ok: boolean; summary: string; output?: unknown }> = []
-    let sources: AcademicSearchHit[] = this.deps.projectSources ?? []
+    const evidence = projectEvidence(this.deps.projectSources ?? [])
+    let sources: AcademicSearchHit[] = evidence.sources
     let citationsMarkdown = sources.length ? synthesizeCitationsMarkdown(sources).markdown : ""
     if (sources.length) {
-      const evidence = sources.map(hit => "[" + hit.source_id + "] " + hit.title + " " + hit.snippet?.slice(0, 600))
-      this.sessionContextMessages.push({ role: "assistant", content: "项目文献证据（仅供引用）\n" + evidence.join("\n") })
+      trace.getActiveSpan()?.setAttributes({
+        "retrieval.evidence_papers": sources.length, "retrieval.evidence_chars": evidence.content.length,
+        "retrieval.estimated_tokens": evidence.estimatedTokens,
+      })
+      this.sessionContextMessages.push({ role: "assistant", content: evidence.content })
     }
 
     for (let ni = 0; ni < nodes.length; ni++) {

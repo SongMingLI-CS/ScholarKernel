@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto"
+import { Prisma } from "../../../generated/prisma/client"
+import { embeddingVersion } from "./embedding-version"
 import { appPath } from "@/lib/app-path"
 import { rerankAcademicHits } from "@/lib/document/rerank-gateway"
 import { extractComparison, type Comparison, type ComparisonPassage } from "./comparison"
@@ -31,24 +33,54 @@ export function localEmbedding(text: string): number[] {
   return vector.map(value => value / norm)
 }
 
-export async function embedTexts(texts: string[]) {
+class EmbeddingProviderError extends Error {
+  constructor(readonly code: "EmbeddingUnavailable" | "EmbeddingTimeout" | "InvalidEmbeddings") {
+    super(code)
+  }
+}
+
+type EmbeddingOptions = { signal?: AbortSignal; timeoutMs?: number }
+
+/** Ingestion remains fail-closed. Never replace an unavailable remote space with feature hashing. */
+export async function embedTexts(texts: string[], opts: EmbeddingOptions = {}) {
+  opts.signal?.throwIfAborted()
   const url = process.env.EMBEDDING_API_URL
   if (!url) return texts.map(localEmbedding)
   const vectors: number[][] = []
   for (let i = 0; i < texts.length; i += 32) {
+    opts.signal?.throwIfAborted()
     const input = texts.slice(i, i + 32)
     const headers = new Headers({ "Content-Type": "application/json" })
     if (process.env.EMBEDDING_API_KEY) headers.set("Authorization", "Bearer " + process.env.EMBEDDING_API_KEY)
-    const response = await fetch(url, {
-      method: "POST", headers, signal: AbortSignal.timeout(20_000), redirect: "error",
-      body: JSON.stringify({ model: process.env.EMBEDDING_MODEL || "text-embedding-3-small", input, dimensions: 1536 }),
-    })
-    if (!response.ok) throw new Error("EmbeddingUnavailable")
-    const { data } = await response.json() as { data: { index: number; embedding: number[] }[] }
-    if (!Array.isArray(data) || data.length !== input.length) throw new Error("InvalidEmbeddings")
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? 20_000)
+    const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout
+    let data: unknown
+    try {
+      const response = await fetch(url, {
+        method: "POST", headers, signal, redirect: "error",
+        body: JSON.stringify({ model: process.env.EMBEDDING_MODEL || "text-embedding-3-small", input, dimensions: 1536 }),
+      })
+      if (!response.ok) throw new EmbeddingProviderError("EmbeddingUnavailable")
+      data = (await response.json())?.data
+      signal.throwIfAborted()
+    } catch (error) {
+      // Cancellation or an end-to-end deadline always wins over a provider outage.
+      opts.signal?.throwIfAborted()
+      if (timeout.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+        throw new EmbeddingProviderError("EmbeddingTimeout")
+      }
+      if (error instanceof SyntaxError) throw new EmbeddingProviderError("InvalidEmbeddings")
+      if (error instanceof TypeError || (error instanceof Error && error.name === "AbortError")) {
+        throw new EmbeddingProviderError("EmbeddingUnavailable")
+      }
+      throw error
+    }
+    if (!Array.isArray(data) || data.length !== input.length || data.some(item => !Number.isInteger(item?.index))) {
+      throw new EmbeddingProviderError("InvalidEmbeddings")
+    }
     data.sort((a, b) => a.index - b.index).forEach(({ index, embedding }, order) => {
       if (index !== order || !Array.isArray(embedding) || embedding.length !== 1536 || !embedding.every(Number.isFinite)) {
-        throw new Error("InvalidEmbeddings")
+        throw new EmbeddingProviderError("InvalidEmbeddings")
       }
       vectors.push(embedding)
     })
@@ -67,36 +99,62 @@ export type LibraryHit = {
   sectionTitle: string | null; page: number | null; bbox: number[] | null; documentId: string; chunkId: string
 }
 
-export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean }): Promise<LibraryHit[]> {
-  const { userId, projectId, query } = input
+export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean; signal?: AbortSignal }): Promise<LibraryHit[]> {
+  const { userId, projectId, query, signal } = input
+  signal?.throwIfAborted()
   const limit = Math.max(1, Math.min(100, input.limit ?? 8))
   const recall = Math.max(40, limit * 4)
   const { withOrganization } = await import("@/lib/auth/rbac")
   const project = await withOrganization(userId, userId, "read", tx =>
     tx.project.findFirst({ where: { id: projectId, userId, organizationId: userId }, select: { id: true } }))
+  signal?.throwIfAborted()
   if (!project) return []
   return traced("retrieval.hybrid", { limit }, async span => {
-    const [vector] = await embedTexts([query.slice(0, 4000)])
+    let vector: number[] | undefined
+    try {
+      const [embedding] = await traced("retrieval.embedding", {}, () =>
+        embedTexts([query.slice(0, 4000)], { signal, timeoutMs: 3000 }))
+      vector = embedding
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!(error instanceof EmbeddingProviderError)) throw error
+      span.setAttribute("retrieval.fallback_reason", error.code)
+    }
+    signal?.throwIfAborted()
+    span.setAttribute("retrieval.mode", vector ? "hybrid" : "fts-only")
     const terms = Array.from(new Set(searchTerms(query))).slice(0, 48).join(" | ")
-    const rows = await withOrganization(userId, userId, "read", tx => tx.$queryRaw<Candidate[]>`
-      WITH eligible AS NOT MATERIALIZED (
-        SELECT c.id, c."documentId", d.title, d.doi, d."arxivId", c."text", c."sectionTitle", c.page, c.bbox, c.embedding, c.tsv
-        FROM "DocumentChunk" c JOIN "LibraryDocument" d ON d.id = c."documentId"
-        WHERE d."projectId" = ${projectId} AND d."userId" = ${userId}
-          AND d."organizationId" = ${userId} AND d.status = 'ready'
-      ), semantic AS (
-        SELECT id, (row_number() OVER (ORDER BY embedding <=> ${JSON.stringify(vector)}::vector, id))::integer AS rank
-        FROM eligible WHERE embedding IS NOT NULL ORDER BY rank LIMIT ${recall}
-      ), lexical AS (
-        SELECT id, (row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC, id))::integer AS rank
-        FROM eligible CROSS JOIN to_tsquery('simple', ${terms}) AS q WHERE tsv @@ q ORDER BY rank LIMIT ${recall}
-      )
-      SELECT e.id, e."documentId", e.title, e.doi, e."arxivId", e."text", e."sectionTitle", e.page, e.bbox, r.channel, r.rank
-      FROM (
-        SELECT id, 'vector' AS channel, rank FROM semantic
-        UNION ALL SELECT id, 'fts', rank FROM lexical
-      ) r JOIN eligible e ON e.id = r.id ORDER BY r.rank, r.channel
-    `)
+    if (!vector && !terms) return []
+    // Limit before WindowAgg with deterministic ID ties. A missing or old
+    // fingerprint may still match FTS, but never shares the current vector space.
+    const semantic = vector ? Prisma.sql`
+      SELECT id, (row_number() OVER (ORDER BY distance, id))::integer AS rank FROM (
+        SELECT id, embedding <=> ${JSON.stringify(vector)}::vector AS distance
+        FROM eligible WHERE embedding IS NOT NULL AND "embeddingVersion" = ${embeddingVersion()}
+        ORDER BY distance, id LIMIT ${recall}
+      ) nearest
+    ` : Prisma.sql`SELECT NULL::text AS id, NULL::integer AS rank WHERE false`
+    const rows = await traced("retrieval.db", { recall }, () =>
+      withOrganization(userId, userId, "read", tx => {
+        signal?.throwIfAborted()
+        return tx.$queryRaw<Candidate[]>`
+          WITH eligible AS NOT MATERIALIZED (
+            SELECT c.id, c."documentId", d.title, d.doi, d."arxivId", c."text", c."sectionTitle", c.page, c.bbox, c.embedding, c.tsv, d."embeddingVersion"
+            FROM "DocumentChunk" c JOIN "LibraryDocument" d ON d.id = c."documentId"
+            WHERE d."projectId" = ${projectId} AND d."userId" = ${userId}
+              AND d."organizationId" = ${userId} AND d.status = 'ready'
+          ), semantic AS (${semantic}), lexical AS (
+            SELECT id, (row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC, id))::integer AS rank
+            FROM eligible CROSS JOIN to_tsquery('simple', ${terms}) AS q WHERE tsv @@ q ORDER BY rank LIMIT ${recall}
+          )
+          SELECT e.id, e."documentId", e.title, e.doi, e."arxivId", e."text", e."sectionTitle", e.page, e.bbox, r.channel, r.rank
+          FROM (
+            SELECT id, 'vector' AS channel, rank FROM semantic
+            UNION ALL SELECT id, 'fts', rank FROM lexical
+          ) r JOIN eligible e ON e.id = r.id ORDER BY r.rank, r.channel
+        `
+      }))
+    signal?.throwIfAborted()
+    span.setAttribute("retrieval.rows", rows.length)
     const index = new Map(rows.map(row => [row.id, row]))
     const ranked = reciprocalRankFusion(["vector", "fts"].map(channel =>
       rows.filter(r => r.channel === channel).map(r => r.id)))
@@ -122,7 +180,11 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
       })
     }
     const candidates = Array.from(byPaper.values())
-    const result = await rerankAcademicHits(query, candidates, { finalTopK: limit, recallLimit: recall })
+    const result = await traced("retrieval.rerank", {}, () =>
+      rerankAcademicHits(query, candidates, { finalTopK: limit, recallLimit: recall, signal }))
+    signal?.throwIfAborted()
+    span.setAttribute("retrieval.candidates", result.recallCount)
+    span.setAttribute("retrieval.results", result.hits.length)
     span.setAttribute("provider", result.rerankProvider)
     const byUrl = new Map(candidates.map(hit => [hit.url, hit]))
     return result.hits.map(hit => {

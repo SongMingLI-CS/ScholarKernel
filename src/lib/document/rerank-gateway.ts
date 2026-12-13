@@ -100,14 +100,19 @@ function rerankTimeoutMs(): number {
 async function requestRerankScores(
   label: string,
   docsCount: number,
-  fn: (signal: AbortSignal) => Promise<RerankScore[] | null>
+  fn: (signal: AbortSignal) => Promise<RerankScore[] | null>,
+  caller?: AbortSignal,
 ): Promise<RerankScore[] | null> {
-  const signal = AbortSignal.timeout(rerankTimeoutMs())
+  caller?.throwIfAborted()
+  const timeout = AbortSignal.timeout(rerankTimeoutMs())
+  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout
   try {
-    return sanitizeRerankScores(await fn(signal), docsCount)
-  } catch (e) {
-    const msg = e instanceof Error ? `${e.name}:${e.message}` : String(e)
-    console.warn(`[rerank-gateway] ${label} failed, degrading to next provider (${msg})`)
+    const scores = await fn(signal)
+    signal.throwIfAborted()
+    return sanitizeRerankScores(scores, docsCount)
+  } catch {
+    caller?.throwIfAborted()
+    console.warn("[rerank-gateway] provider unavailable:", label)
     return null
   }
 }
@@ -267,8 +272,9 @@ export type RerankGatewayResult = {
 export async function rerankAcademicHits(
   query: string,
   hits: AcademicSearchHit[],
-  opts?: { finalTopK?: number; recallLimit?: number }
+  opts?: { finalTopK?: number; recallLimit?: number; signal?: AbortSignal }
 ): Promise<RerankGatewayResult> {
+  opts?.signal?.throwIfAborted()
   const recallLimit = opts?.recallLimit ?? RETRIEVAL_RECALL_TOP_K
   const finalTopK = opts?.finalTopK ?? RERANK_FINAL_TOP_K
   // 去重放在召回侧：重复条目不应占用 Top-K 名额，也不应产生重复引用
@@ -278,13 +284,14 @@ export async function rerankAcademicHits(
   }
 
   const docs = recall.map(hitToRerankDoc)
-  let scores = await requestRerankScores("cohere", docs.length, (signal) => cohereRerank(query, docs, signal))
+  let scores = await requestRerankScores("cohere", docs.length, (signal) => cohereRerank(query, docs, signal), opts?.signal)
   let provider: RerankGatewayResult["rerankProvider"] = "cohere"
 
   if (!scores) {
-    scores = await requestRerankScores("bge-http", docs.length, (signal) => bgeRerankViaHttp(query, docs, signal))
+    scores = await requestRerankScores("bge-http", docs.length, (signal) => bgeRerankViaHttp(query, docs, signal), opts?.signal)
     provider = "bge-http"
   }
+  opts?.signal?.throwIfAborted()
   if (!scores) {
     scores = sanitizeRerankScores(lexicalRerankScores(query, docs), docs.length)
     provider = "lexical"

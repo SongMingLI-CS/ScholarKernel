@@ -50,3 +50,11 @@ node --import tsx evals/papers.ts "$papers"
 - **审稿 ≥ 98%**：peerReview 使用最终 Area Chair 原文，检查 Summary、Strengths、Weaknesses、Score 和 Final Recommendation 五个二级标题、非空正文、1–10 整数分与解释及规定的推荐项。只评结构，不评研究判断是否正确。
 
 退出码：0 为当前采样通过；1 有组不达标；2 覆盖不足；3 输入缺失、格式错误、重复 ID 或混合版本。每组都附总数、通过数、错误数、超时数、论文数和 P95。不要将小样本结果作为验收结论。
+
+## 项目检索：预算、降级与执行计划
+
+- 纯问候等直答请求跳过项目召回；一般提问最多取 8 篇，比较/综述最多 16 篇。对应每路 40/64 个片段的上限。文献库面板显式检索不受此 Agent 限制。项目证据按排名取前缀，最多 6,000 个 UTF-16 单元和 3,072 个估算 token。ASCII 三字符、非 ASCII 每个 UTF-16 单元粗计一 token；不代表计费或整轮提示的精确 token 数。
+- 仅查询侧的远程向量请求使用 3 秒软超时。连接失败、服务错误、格式错误或此超时触发时，仅用同权限范围内的 FTS 候选，不切换向量空间。无版本或版本与当前模型不符的旧文档仍参与全文检索，需重建索引才能参加语义召回。写入侧不会吞掉嵌入错误。用户取消或任务截止会中止外部请求，不会改走其他供应商；数据库执行中的 SQL 由驱动返回后再检查取消信号。
+- 通过 OTLP 查看 `retrieval.hybrid` 的 `retrieval.mode`、`retrieval.fallback_reason`、候选数和结果数，按 `retrieval.embedding`、`retrieval.db`、`retrieval.rerank` 区分耗时。上下文预算见 `agent.run` 的 `retrieval.evidence_papers`、`retrieval.evidence_chars` 和 `retrieval.estimated_tokens`。不将原文、问题或凭据写进这些属性。
+- 在已启用 pgvector、已迁移的本机**一次性测试库**，以测试库属主设置 `DATABASE_URL`（回环地址、数据库名含 test）、`SCHOLAR_TEST_JOB_DB=1`。执行 `npm test -- src/lib/__tests__/project-rag-postgres.test.ts` 验证版本隔离、FTS 兜底和 70 篇合成语料上的中英首条命中。它不代表真实论文召回率。
+- 同一测试环境运行 `node --import tsx evals/retrieval-plan.ts`，脚本仅使用事务内临时表；8,192 个合成片段，每个测试租户可见 2,048 个。比较先排名与先限量两种语义子查询，在两个租户、两个查询、三个 K 下逐项要求 ID 与名次一致，输出 EXPLAIN ANALYZE 计划节点和第 50 百分位耗时（最近秩）。该试验不包含网络、鉴权、FTS 和重排。建了 HNSW 并不意味着优化器一定选用它；不要将本地子查询结果当作生产 P95。
