@@ -11,7 +11,7 @@ import { jsonQuotaExceeded, QuotaExceededError } from "@/lib/billing/quota-gate"
 import type { JobAccepted } from "@/lib/agent-job-protocol"
 
 export const runtime = "nodejs"
-export const maxDuration = 600
+export const maxDuration = 300
 
 export async function POST(req: Request) {
   return traced("web.agent.submit", {}, () => handle(req))
