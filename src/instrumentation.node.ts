@@ -4,8 +4,15 @@ import { startTelemetry, closeTelemetry } from "@/lib/telemetry.node"
 import { assertRuntimeRole } from "@/lib/ops/runtime-role"
 
 export async function register() {
-  assertEncryptionSecretForProduction()
-  await assertRuntimeRole("web")
+  try {
+    assertEncryptionSecretForProduction()
+    await assertRuntimeRole("web")
+  } catch {
+    // Next standalone can log a rejected register() yet leave its listener alive.
+    // Never serve requests or print database diagnostics on a failed startup gate.
+    console.error("[web] startup refused; check encryption, Redis and database role configuration")
+    process.exit(1)
+  }
   ensureLogsDir()
   startTelemetry()
   if (process.env.NEXT_MANUAL_SIG_HANDLE !== "1") return
