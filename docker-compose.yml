@@ -60,9 +60,16 @@ services:
         condition: service_healthy
     restart: unless-stopped
     stop_grace_period: 10m
+    healthcheck:
+      test: ["CMD", "node", "--import", "tsx", "scripts/ops/worker-health.ts", "--self"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
   maintenance:
     <<: *worker
     profiles: [maintenance]
+    healthcheck: {disable: true}
     command: ["node", "--import", "tsx", "scripts/cleanup-retention.ts"]
     restart: "no"
   collaboration:
@@ -73,6 +80,7 @@ services:
     command: ["node", "--import", "tsx", "src/collaboration/index.ts"]
     ports: ["127.0.0.1:1234:1234"]
     profiles: [collaboration]
+    healthcheck: {disable: true}
   scholarkernel-web:
     <<: *worker
     environment: *web_runtime

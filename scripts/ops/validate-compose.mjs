@@ -21,4 +21,8 @@ for (const [name, service] of Object.entries(services)) {
 if (services["scholarkernel-web"].ports?.length !== 1 || services["scholarkernel-web"].ports[0].published) {
   throw new Error("Web rehearsal replicas need a dynamic port")
 }
+if (!services.worker.healthcheck?.test?.includes("--self") ||
+    !services.maintenance.healthcheck?.disable || !services.collaboration.healthcheck?.disable) {
+  throw new Error("Worker readiness must probe the local process only")
+}
 console.log("Compose rehearsal: unprivileged runtime DSNs, isolated migration DSN and loopback ports verified.")

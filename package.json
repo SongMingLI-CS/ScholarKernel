@@ -28,6 +28,7 @@
     "rotate:keys": "node --import tsx scripts/rotate-keys.ts",
     "cleanup:retention": "node --import tsx scripts/cleanup-retention.ts",
     "db:verify-vector": "node --import tsx scripts/ops/vector-index.ts",
+    "ops:worker-health": "node --import tsx scripts/ops/worker-health.ts",
     "ops:check": "node --import tsx scripts/ops/preflight.ts",
     "ops:rehearse": "bash scripts/ops/rehearse.sh"
   },

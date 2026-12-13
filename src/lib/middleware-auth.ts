@@ -7,7 +7,7 @@ import { authMode } from "@/lib/auth/config"
 export const unauthorizedJsonBody = { error: "Unauthorized", status: 401 } as const
 
 // External services authenticate on their target routes using a Bearer secret or Stripe signature.
-const PUBLIC_API_EXACT = new Set(["/api/health", "/api/health/live", "/api/health/ready", "/api/integrations/learning-studio", "/api/billing/webhooks/stripe"])
+const PUBLIC_API_EXACT = new Set(["/api/health", "/api/health/live", "/api/health/ready", "/api/health/worker", "/api/integrations/learning-studio", "/api/billing/webhooks/stripe"])
 const PUBLIC_API_PREFIXES = ["/api/auth/"] as const
 const PUBLIC_PAGES = new Set(["/", "/login"])
 

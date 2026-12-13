@@ -1,4 +1,5 @@
 import "dotenv/config"
+import { startWorkerHeartbeat } from "./heartbeat"
 import { assertRuntimeRole } from "@/lib/ops/runtime-role"
 import { startTelemetry, closeTelemetry } from "@/lib/telemetry.node"
 
@@ -11,10 +12,11 @@ async function main() {
   const { startDocumentWorker, closeDocumentQueue } = await import("@/lib/document/worker")
   const { closeAgentQueue } = await import("@/lib/agent-queue")
   const { closeJobEventBus } = await import("@/lib/job-event-bus")
-  const { closePrisma } = await import("@/lib/prisma")
+  const { prisma, closePrisma } = await import("@/lib/prisma")
   const { closeScholarlyCache } = await import("@/lib/tools/scholarly-sources")
   const documents = startDocumentWorker(url)
   const agents = startAgentWorker(url)
+  const stopHeartbeat = startWorkerHeartbeat(url, prisma, agents, documents.worker)
   let reconciling: Promise<void> | undefined
   const sweep = () => {
     reconciling ??= reconcileJobs()
@@ -28,7 +30,7 @@ async function main() {
     if (stopping) return
     stopping = true
     clearInterval(interval)
-    const drained = await Promise.allSettled([agents.close(), documents.close(), reconciling])
+    const drained = await Promise.allSettled([stopHeartbeat(), agents.close(), documents.close(), reconciling])
     closeJobEventBus()
     closeScholarlyCache()
     const closed = await Promise.allSettled([closeAgentQueue(), closeDocumentQueue(), closePrisma(), closeTelemetry()])

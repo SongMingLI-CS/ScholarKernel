@@ -59,6 +59,7 @@ export function checkDeployment(env: Environment) {
     number(scope + "_RATE_LIMIT_PER_MIN", 1, 10_000)
   }
   number("AGENT_WORKER_CONCURRENCY", 1, 128)
+  number("SK_MAX_QUEUE_AGE_SECONDS", 1, 86400)
   number("DATABASE_POOL_MAX", 1, 1000)
   number("DATABASE_POOL_IDLE_MS", 1, 2_147_483_647)
   number("DATABASE_POOL_TIMEOUT_MS", 1, 2_147_483_647)

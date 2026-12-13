@@ -45,6 +45,7 @@ const PUBLIC_ROUTES = new Set([
   "app/api/health/route.ts",
   "app/api/health/live/route.ts",
   "app/api/health/ready/route.ts",
+  "app/api/health/worker/route.ts",
   "app/api/auth/[...nextauth]/route.ts",
   "app/api/auth/logout/route.ts",
   "app/api/auth/register/route.ts",
