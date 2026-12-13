@@ -1,6 +1,6 @@
 import "dotenv/config"
 import { readdirSync, readFileSync } from "node:fs"
-import { explicitlyDropsVectorIndex } from "../../src/lib/ops/vector"
+import { explicitlyDropsVectorIndex, requireVectorIndex } from "../../src/lib/ops/vector"
 
 async function main() {
   if (process.argv.includes("--check-sql")) {
@@ -19,20 +19,7 @@ async function main() {
   process.env.DATABASE_URL = url
   const { prisma, closePrisma } = await import("../../src/lib/prisma")
   try {
-    const [result] = await prisma.$queryRaw<{ valid: boolean }[]>`
-      SELECT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_index i
-        JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
-        JOIN pg_catalog.pg_am am ON am.oid = idx.relam
-        JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[0]
-        JOIN pg_catalog.pg_attribute col ON col.attrelid = i.indrelid AND col.attnum = i.indkey[0]
-        WHERE i.indrelid = to_regclass('"DocumentChunk"')
-          AND idx.relname = 'DocumentChunk_embedding_idx'
-          AND am.amname = 'hnsw' AND op.opcname = 'vector_cosine_ops'
-          AND col.attname = 'embedding' AND i.indnkeyatts = 1
-          AND i.indisvalid AND i.indisready AND i.indpred IS NULL
-      ) AS valid`
-    if (!result?.valid) throw new Error()
+    await requireVectorIndex(prisma)
     console.info("Vector index ready: DocumentChunk.embedding / hnsw / vector_cosine_ops")
   } finally { await closePrisma() }
 }
