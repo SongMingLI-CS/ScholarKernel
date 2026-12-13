@@ -7,6 +7,11 @@ if [[ "$#" -gt 1 || ( "$#" == 1 && "$1" != --config-only ) ]]; then
   echo 'Usage: npm run ops:rehearse [-- --config-only]' >&2
   exit 2
 fi
+report=${SK_REHEARSAL_REPORT:-}
+if [[ -n "$report" && ( -e "$report" || -L "$report" || "$report" != /* || "${1:-}" == "--config-only" ) ]]; then
+  echo 'SK_REHEARSAL_REPORT requires the full drill and an unused absolute output path.' >&2
+  exit 2
+fi
 tmp=$(mktemp -d)
 project=skdrill$(openssl rand -hex 10)
 fixture="$tmp/fixture.env"
@@ -25,15 +30,24 @@ cleanup() {
     dc down --volumes --remove-orphans --timeout 20 || result=1
   fi
   # This directory contains only the generated disposable fixture and dump.
-  rm -f "$fixture" "$tmp/rehearsal.dump"
+  rm -f "$fixture" "$tmp/rehearsal.dump" "$tmp/plan.json" "$tmp/images.json"
   rmdir "$tmp"
   exit "$result"
 }
 trap cleanup EXIT
+revision=development
+release=development
+if [[ "${1:-}" != --config-only ]]; then
+  node scripts/ops/release.mjs > "$tmp/plan.json"
+  revision=$(node -p 'require(process.argv[1]).revision' "$tmp/plan.json")
+  release=$(node -p 'require(process.argv[1]).releaseId' "$tmp/plan.json")
+fi
 owner=$(openssl rand -hex 24)
 web=$(openssl rand -hex 24)
 worker=$(openssl rand -hex 24)
 cat > "$fixture" <<ENV
+SK_RELEASE_REVISION=$revision
+SK_RELEASE_ID=$release
 POSTGRES_PASSWORD=$owner
 MIGRATION_DATABASE_URL=postgresql://scholarkernel:$owner@scholarkernel-db:5432/scholarkernel
 DATABASE_URL=postgresql://sk_web:$web@scholarkernel-db:5432/scholarkernel
@@ -52,6 +66,9 @@ if [[ "${1:-}" == "--config-only" ]]; then exit 0; fi
 engine info >/dev/null
 started=1
 dc --profile maintenance build migrate worker maintenance scholarkernel-web
+# Check the actual build outputs, not just their proposed Dockerfile targets.
+engine image inspect "$project-migrate" "$project-worker" "$project-scholarkernel-web" | \
+  node scripts/ops/release.mjs --inspect-images > "$tmp/images.json"
 dc up --wait --wait-timeout 160 -d scholarkernel-db redis
 dc run --no-deps --rm migrate
 db() { dc exec -T scholarkernel-db "$@"; }
@@ -65,12 +82,20 @@ INSERT INTO sk_restore_marker VALUES ('$project');
 SQL
 sql -v app_role=sk_web -v worker_role=sk_worker < scripts/provision-roles.sql
 dc --profile maintenance run --no-deps --rm maintenance
+# The only database attached here is this fresh isolated fixture.
+dc --profile maintenance run --no-deps --rm maintenance node --import tsx scripts/cleanup-retention.ts --apply
 dc up --no-deps --wait --wait-timeout 200 -d --scale worker=2 --scale scholarkernel-web=2 worker scholarkernel-web
 db pg_dump -U scholarkernel -Fc -d scholarkernel > "$tmp/rehearsal.dump"
 db createdb -U scholarkernel sk_restore
 db pg_restore -U scholarkernel -d sk_restore --exit-on-error < "$tmp/rehearsal.dump"
-[[ "$(db psql -XAtq -U scholarkernel -d sk_restore -c 'SELECT id FROM sk_restore_marker')" == "$project" ]]
-[[ "$(db psql -XAtq -U scholarkernel -d sk_restore -c "SELECT count(*) FROM pg_indexes WHERE indexname='DocumentChunk_embedding_idx' AND indexdef LIKE '%hnsw%vector_cosine_ops%'")" == 1 ]]
+# A separate, read-only gate connects to the restored sibling as each actual LOGIN.
+# Pass temporary logins only to this disposable one-shot verifier, never to Web/Worker.
+dc run --no-deps --rm \
+  -e SK_RESTORE_DATABASE=sk_restore -e SK_RESTORE_MARKER="$project" \
+  -e MIGRATION_DATABASE_URL="postgresql://scholarkernel:$owner@scholarkernel-db:5432/sk_restore" \
+  -e DATABASE_URL="postgresql://sk_web:$web@scholarkernel-db:5432/sk_restore" \
+  -e WORKER_DATABASE_URL="postgresql://sk_worker:$worker@scholarkernel-db:5432/sk_restore" \
+  migrate node --import tsx scripts/ops/recovery.ts
 port() {
   local addr
   addr=$(dc port --index "$1" scholarkernel-web 3000)
@@ -106,4 +131,7 @@ consumers unavailable
 engine start "${workers[@]}" >/dev/null
 consumers ready
 [[ "$(dc ps -q --status running worker | wc -l)" -eq 2 ]]
+dc down --volumes --remove-orphans --timeout 20
+started=0
+node scripts/ops/record-rehearsal.mjs "$tmp/plan.json" "$tmp/images.json" "$report"
 echo 'PASS: 2 Web / 2 Worker, loopback readiness, Web restart, consumer outage/recovery and restore to sibling database.'

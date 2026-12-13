@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { expect, it } from "vitest"
 import {
-  DRILL_CHECKS, inspectImages, migrationList, verifyDrill, verifyLedger, verifySupply,
+  DRILL_CHECKS, inspectImages, migrationList, transition, verifyDrill, verifyLedger, verifySupply,
 } from "../../../../scripts/ops/release-core.mjs"
 
 const text = (name: string) => readFileSync(name, "utf8")
@@ -60,4 +61,36 @@ it("does not accept config-only, stale, partial or cross-revision drill reports"
   for (const other of [{ status: "planned" }, { checks: {} }, { revision: "wrong" }, { images: {} }]) {
     expect(() => verifyDrill(plan, { ...report, ...other }, now)).toThrow()
   }
+})
+
+it("requires draining on schema or grants changes and blocks divergence or in-place rollback", () => {
+  const payload = {
+    revision, pins: [sha("1")], lock: sha("2"), migrationCount: 1,
+    migrations: [{ name: "baseline", checksum: "1".repeat(64) }], roles: sha("3"), schemaHash: sha("4"),
+  }
+  const previous = {
+    schema: "scholarkernel.release/v1", ...payload,
+    releaseId: "sha256:" + createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+  }
+  expect(transition(previous, previous).strategy).toBe("rolling-after-compatibility-review")
+  expect(transition({ ...previous, roles: sha("5") }, previous).strategy).toBe("drain-before-migration")
+  expect(transition({ ...previous, migrationCount: 2, migrations: [...previous.migrations, { name: "new" }] },
+    previous).rollback).toBe("restore-isolated-copy-before-cutover")
+  expect(() => transition({ ...previous, migrations: [] }, previous)).toThrow()
+  expect(() => transition({ ...previous, migrations: [{ name: "baseline", checksum: "changed" }] }, previous)).toThrow()
+  expect(() => transition(previous, { ...previous, roles: sha("5") })).toThrow()
+})
+
+it("uses an explicit build context and keeps dev dependencies and migration SQL out of the Worker stage", () => {
+  const docker = text("Dockerfile")
+  const ignore = text(".dockerignore")
+  expect(ignore.split("\n").filter(line => line && !line.startsWith("#"))[0]).toBe("**")
+  expect(ignore).toContain("**/.env*")
+  expect(ignore).toContain("**/*.pem")
+  expect(docker).not.toMatch(/^COPY\s+\.\s/m)
+  expect(docker).toContain("npm ci --omit=dev --ignore-scripts")
+  const worker = docker.split("FROM production-deps AS worker")[1].split("FROM base AS runner")[0]
+  expect(worker).toContain("USER node")
+  expect(worker).not.toContain("COPY prisma")
+  expect(worker).not.toContain("/.next/")
 })
