@@ -105,16 +105,15 @@ async function callExternalLayoutParser(
 
     const signal = AbortSignal.timeout(timeoutMs)
 
-    let res: Response
-    try {
-      const body = new FormData()
-      body.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename)
-      res = await fetch(url, { method: "POST", headers, body, signal })
-    } catch (firstError) {
-      // 服务端不接受 multipart 时退回 base64 JSON；但若已经超时/取消，不再重试
-      if (signal.aborted) throw firstError
+    const body = new FormData()
+    body.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename)
+    let res = await fetch(url, { method: "POST", headers, body, signal, redirect: "error" })
+    // 仅明确拒绝 multipart 时才切换格式；未知网络错误可能意味着对方已接收文件。
+    if (res.status === 415 && !signal.aborted) {
+      await res.body?.cancel()
+      signal.throwIfAborted()
       res = await fetch(url, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: { ...headers, "content-type": "application/json" },
         body: JSON.stringify({
           filename,
@@ -142,10 +141,11 @@ async function callExternalLayoutParser(
        (Array.isArray(b.bbox) && b.bbox.length === 4 && b.bbox.every(Number.isFinite)))
     ).map(b => ({ ...b, x: b.x ?? b.bbox![0], y: b.y ?? b.bbox![1] })) : undefined
     return { text, blocks }
-  } catch (e) {
-    const msg = e instanceof Error ? `${e.name}:${e.message}` : String(e)
-    console.warn(`[layout-parser] external parser failed, falling back to local (${msg})`)
-    warnings.push(`ExternalParserUnavailable:${msg}`)
+  } catch (error) {
+    // Provider errors may echo document text, signed URLs or request headers.
+    const timeout = error instanceof Error && (error.name === "TimeoutError" || error.message === "ExternalParser:timeout")
+    console.warn("[layout-parser] external parser unavailable; using local extraction")
+    warnings.push(timeout ? "ExternalParserUnavailable:timeout" : "ExternalParserUnavailable")
     return null
   }
 }

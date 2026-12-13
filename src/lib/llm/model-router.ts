@@ -1,16 +1,11 @@
 import { wrapLanguageModel } from "ai"
-import { z } from "zod"
+import { modelRoutes } from "./route-config"
 import { buildGenModelForActiveProvider, type GenModel } from "@/lib/agent/llm-utils"
 import type { AgentExecutorDeps } from "@/lib/agent/executor-types"
 import { traced } from "@/lib/trace"
 
 type Target = { providerId: string; model: string }
 export type ModelRole = "planner" | "query_rewrite" | "reasoning" | "peer_review" | "direct_chat" | "citation_verify"
-
-const routes = z.record(z.array(z.object({
-  providerId: z.enum(["openai", "deepseek_openai_compat", "google", "anthropic"]),
-  model: z.string().regex(/^[a-zA-Z0-9_.:/-]{1,150}$/),
-}).strict()).min(1).max(5))
 
 export class ModelRouter {
   private failures = new Map<string, number[]>()
@@ -58,7 +53,7 @@ export function restrictModelKeys(keys: NonNullable<AgentExecutorDeps["runtimeKe
 /** Select before the stream opens. Never replay a partially consumed answer. */
 export function createModelPolicy(keys: AgentExecutorDeps["runtimeKeys"], signal?: AbortSignal, userId?: string) {
   const raw = process.env.LLM_MODEL_ROUTES
-  const policy = raw ? routes.parse(JSON.parse(raw)) : {}
+  const policy = raw ? modelRoutes.parse(JSON.parse(raw)) : {}
   return (role: ModelRole, fallback: GenModel): GenModel => {
     const targets = policy[role]
     if (!targets || typeof fallback === "string" || fallback.specificationVersion !== "v3") return fallback
