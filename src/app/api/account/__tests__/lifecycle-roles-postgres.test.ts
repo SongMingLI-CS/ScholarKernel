@@ -95,20 +95,41 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("account and retention life
     await scope(owner, tx => tx.organization.update({ where: { id: owner }, data: { retentionDays: null } }))
   }, 15000)
 
+  it("does not apply a stale policy while an administrator is disabling expiry", async () => {
+    const { withOrganization } = await import("@/lib/auth/rbac")
+    const { cleanupRetention } = await import("@/lib/auth/privacy")
+    const id = await withOrganization(owner, owner, "manage", async tx => {
+      await tx.organization.update({ where: { id: owner }, data: { retentionDays: 1 } })
+      return (await tx.conversation.create({ data: { userId: owner, updatedAt: old } })).id
+    })
+    // Real concurrent sessions: worker discovery sees the prior committed
+    // setting while the administrative update still holds the policy row.
+    await withOrganization(owner, owner, "manage", async tx => {
+      await tx.organization.update({ where: { id: owner }, data: { retentionDays: null } })
+      const result = await cleanupRetention("apply", Date.now(), worker)
+      expect(result.failedTenants).toBe(1)
+    }, { timeout: 15_000 })
+    const retry = await cleanupRetention("apply", Date.now(), worker)
+    expect(retry.failedTenants).toBe(0)
+    expect(await withOrganization(owner, owner, "read", tx => tx.conversation.findUnique({ where: { id } }))).toBeTruthy()
+  }, 20000)
+
   it("runs the real CLI read-only by default, rejects ambiguous arguments, and requires explicit apply", async () => {
     const { withPersonalOrganization: scope } = await import("@/lib/auth/tenant")
     await scope(peer, async tx => {
       await tx.organization.update({ where: { id: peer }, data: { retentionDays: 10 } })
       await tx.conversation.create({ data: { userId: peer, title: "Expired CLI fixture", updatedAt: old } })
     })
-    const command = (...args: string[]) => promisify(execFile)(process.execPath, [
+    const commandAs = (database: string | undefined, ...args: string[]) => promisify(execFile)(process.execPath, [
       "--import", "tsx", "scripts/cleanup-retention.ts", ...args,
-    ], { env: { NODE_ENV: "production", DOTENV_CONFIG_PATH: "/dev/null", DATABASE_URL: process.env.WORKER_DATABASE_URL } })
+    ], { env: { NODE_ENV: "production", DOTENV_CONFIG_PATH: "/dev/null", DATABASE_URL: database } })
+    const command = (...args: string[]) => commandAs(process.env.WORKER_DATABASE_URL, ...args)
     const read = () => scope(peer, tx => tx.conversation.count({ where: { title: "Expired CLI fixture" } }))
     const preview = await command()
     expect(preview.stdout).toContain('"mode":"dry-run"')
     expect(preview.stdout).not.toContain(peer)
     await expect(command("--apply", "--dry-run")).rejects.toMatchObject({ code: 2 })
+    await expect(commandAs(process.env.DATABASE_URL, "--apply")).rejects.toMatchObject({ code: 1 })
     expect(await read()).toBe(1)
     expect((await command("--apply")).stdout).toContain('"mode":"apply"')
     expect(await read()).toBe(0)
