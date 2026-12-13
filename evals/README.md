@@ -57,7 +57,9 @@ node --import tsx evals/papers.ts "$papers"
 - 仅查询侧的远程向量请求使用 3 秒软超时。连接失败、服务错误、格式错误或此超时触发时，仅用同权限范围内的 FTS 候选，不切换向量空间。无版本或版本与当前模型不符的旧文档仍参与全文检索，需重建索引才能参加语义召回。写入侧不会吞掉嵌入错误。用户取消或任务截止会中止外部请求，不会改走其他供应商；数据库执行中的 SQL 由驱动返回后再检查取消信号。
 - 通过 OTLP 查看 `retrieval.hybrid` 的 `retrieval.mode`、`retrieval.fallback_reason`、候选数和结果数，按 `retrieval.embedding`、`retrieval.db`、`retrieval.rerank` 区分耗时。上下文预算见 `agent.run` 的 `retrieval.evidence_papers`、`retrieval.evidence_chars` 和 `retrieval.estimated_tokens`。不将原文、问题或凭据写进这些属性。
 - 在已启用 pgvector、已迁移的本机**一次性测试库**，以测试库属主设置 `DATABASE_URL`（回环地址、数据库名含 test）、`SCHOLAR_TEST_JOB_DB=1`。执行 `npm test -- src/lib/__tests__/project-rag-postgres.test.ts` 验证版本隔离、FTS 兜底和 70 篇合成语料上的中英首条命中。它不代表真实论文召回率。
-- 同一测试环境运行 `node --import tsx evals/retrieval-plan.ts`，脚本仅使用事务内临时表；8,192 个合成片段，每个测试租户可见 2,048 个。比较先排名与先限量两种语义子查询，在两个租户、两个查询、三个 K 下逐项要求 ID 与名次一致，输出 EXPLAIN ANALYZE 计划节点和第 50 百分位耗时（最近秩）。该试验不包含网络、鉴权、FTS 和重排。建了 HNSW 并不意味着优化器一定选用它；不要将本地子查询结果当作生产 P95。
+- 同一测试环境运行 `SK_RETRIEVAL_PLAN_ROWS=32768 node --import tsx evals/retrieval-plan.ts`。仅使用事务内临时表，可选 8,192（默认）、32,768 或 65,536 个合成片段，每个租户可见四分之一。两个租户、两个查询、三个 K，共核对 12 组、1,376 个名次。脚本输出 EXPLAIN ANALYZE 计划节点、命中索引名和最近秩 P50，不包含网络、鉴权、FTS 和精排。
+- `exact-reference` 对限定范围按距离和 ID 精确排名后截取；`scoped-exact-limit` 使用项目真实的参数化距离表达式，在精确 Top-K 内排名。两者任一 ID、名次或返回条数不符即失败。另列 `unguarded-control` 作为诊断对照：直接按距离排序时，全局 HNSW 可能先于项目和版本过滤生效，即使条数足够也可能改变名次。优化器选择随规模和统计信息变化，并不要求对照组必然失配。
+- 本次 32,768 条合成数据试验中，旧对照有 4/12 组排名不同，精确限量方案 12/12 组全部一致。以准确性换取的代价是精确方案需要计算所有候选距离，不能把本地结果表述成无条件提速或生产 P95。保留现有向量库和 HNSW 索引；以后若采用分区近似召回，需另外验证逐租户召回率和延迟。
 
 ## 双语离线检索质量门禁
 

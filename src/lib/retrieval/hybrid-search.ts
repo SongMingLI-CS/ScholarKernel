@@ -105,6 +105,16 @@ export type LibraryHit = {
   sectionTitle: string | null; page: number | null; bbox: number[] | null; documentId: string; chunkId: string
 }
 
+/**
+ * Keep the scoped query exact: ordering directly by <=> allows the planner
+ * to use global HNSW before the project/version filter. That can silently
+ * change ties or underfill Top-K. Adding zero keeps the metric unchanged but
+ * does not match the approximate index ordering (see evals/retrieval-plan.ts).
+ */
+export function projectDistance(vector: number[]) {
+  return Prisma.sql`(embedding <=> ${JSON.stringify(vector)}::vector) + 0`
+}
+
 export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean; signal?: AbortSignal; localOnly?: boolean }): Promise<LibraryHit[]> {
   const { userId, projectId, query, signal } = input
   signal?.throwIfAborted()
@@ -155,7 +165,7 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
     // fingerprint may still match FTS, but never shares the current vector space.
     const semantic = vector ? Prisma.sql`
       SELECT id, (row_number() OVER (ORDER BY distance, id))::integer AS rank FROM (
-        SELECT id, embedding <=> ${JSON.stringify(vector)}::vector AS distance
+        SELECT id, ${projectDistance(vector)} AS distance
         FROM eligible WHERE embedding IS NOT NULL AND "embeddingVersion" = ${project.version}
         ORDER BY distance, id LIMIT ${recall}
       ) nearest
