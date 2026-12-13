@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 import type { BillingLedgerType, Prisma } from "../../../generated/prisma/client"
 import { QuotaExceededError } from "./quota-error"
 import { calculateTokenCostMicroUsd, DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
@@ -38,8 +38,8 @@ export async function lockBillingAccount(tx: Tx, userId: string): Promise<Locked
   return account
 }
 
-function withinTransaction<T>(tx: Tx | undefined, fn: (tx: Tx) => Promise<T>) {
-  return tx ? fn(tx) : prisma.$transaction(fn)
+function withinTransaction<T>(userId: string, tx: Tx | undefined, fn: (tx: Tx) => Promise<T>) {
+  return tx ? fn(tx) : withPersonalOrganization(userId, fn)
 }
 
 async function append(tx: Tx, entry: LedgerInput, balance: Balance) {
@@ -64,7 +64,7 @@ function checkIdempotent(entry: { userId: string; type: BillingLedgerType; amoun
 
 export function creditBalance(input: CreditInput, tx?: Tx) {
   if (input.amountMicroUsd <= 0n) throw new Error("InvalidCreditAmount")
-  return withinTransaction(tx, async db => {
+  return withinTransaction(input.userId, tx, async db => {
     await lockBillingAccount(db, input.userId)
     const existing = await db.billingLedger.findUnique({ where: { idempotencyKey: input.idempotencyKey } })
     if (existing) {
@@ -80,7 +80,7 @@ export function creditBalance(input: CreditInput, tx?: Tx) {
 
 export function reserveJobCredits(input: JobCreditRef & { estimatedMicroUsd: bigint; idempotencyKey: string }, tx?: Tx) {
   if (input.estimatedMicroUsd <= 0n) throw new Error("InvalidReservationAmount")
-  return withinTransaction(tx, async db => {
+  return withinTransaction(input.userId, tx, async db => {
     const { estimatedMicroUsd, idempotencyKey, ...ref } = input
     await lockBillingAccount(db, ref.userId)
     const existing = await findReserve(db, ref)
@@ -122,7 +122,7 @@ async function closeHold(db: Tx, ref: JobCreditRef, idempotencyKey: string, actu
 }
 
 export function settleJobCredits(input: JobCreditRef & { actualMicroUsd: bigint; idempotencyKey: string }, tx?: Tx) {
-  return withinTransaction(tx, async db => {
+  return withinTransaction(input.userId, tx, async db => {
     const { actualMicroUsd, idempotencyKey, ...ref } = input
     await lockBillingAccount(db, ref.userId)
     return closeHold(db, ref, idempotencyKey, actualMicroUsd, "settle")
@@ -130,7 +130,7 @@ export function settleJobCredits(input: JobCreditRef & { actualMicroUsd: bigint;
 }
 
 export function releaseJobHold(input: JobCreditRef & { idempotencyKey: string; expired?: boolean }, tx?: Tx) {
-  return withinTransaction(tx, async db => {
+  return withinTransaction(input.userId, tx, async db => {
     const { idempotencyKey, expired, ...ref } = input
     await lockBillingAccount(db, ref.userId)
     return closeHold(db, ref, idempotencyKey, 0n, expired ? "expire" : "refund")
@@ -160,7 +160,7 @@ export async function debitLateJobUsage(tx: Tx, ref: JobCreditRef, amount: bigin
 export type PaymentTopup = { provider: "stripe"; eventId: string; sessionId: string; userId: string; amountMicroUsd: bigint }
 
 export function recordPaymentTopup(payment: PaymentTopup) {
-  return prisma.$transaction(async tx => {
+  return withPersonalOrganization(payment.userId, async tx => {
     const event = await tx.billingWebhookEvent.createMany({
       data: [{ provider: payment.provider, eventId: payment.eventId }], skipDuplicates: true,
     })

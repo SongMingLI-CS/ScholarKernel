@@ -32,7 +32,7 @@ export async function GET(req: Request, { params }: Context) {
   let seq = Math.max(Number(header), startAfter)
   // A progress event can commit between the first SELECT and opening the stream.
   if (seq > job.eventSequence) {
-    job = await getStreamJobStatus(id)
+    job = await getStreamJobStatus(id, userId)
     if (!job || seq > job.eventSequence) return jsonError("Last-Event-ID exceeds the job sequence", 400)
   }
   if (isTerminalJobStatus(job.status) && seq === job.eventSequence) return new Response(null, { status: 204 })
@@ -59,7 +59,7 @@ export async function GET(req: Request, { params }: Context) {
         while (!closed) {
           if (!events.length) {
             events = contiguousPrefix(await bus.read(id, seq), seq)
-            if (!events.length) events = await readJobEvents(id, seq)
+            if (!events.length) events = await readJobEvents(id, seq, userId)
           }
           if (closed) return
           const event = events.shift()
@@ -74,7 +74,7 @@ export async function GET(req: Request, { params }: Context) {
             return
           }
 
-          const current = await getStreamJobStatus(id)
+          const current = await getStreamJobStatus(id, userId)
           if (closed) return
           if (!current || (isTerminalJobStatus(current.status) && current.eventSequence <= seq)) {
             stop()

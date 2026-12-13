@@ -66,7 +66,8 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("reuses a paid reviewer after 
     const approvals = await Promise.all([gate.decideApproval(decision), gate.decideApproval(decision)])
     expect(approvals.filter(Boolean)).toHaveLength(1)
     expect(await gate.getPendingApproval(job.id, userId)).toBeNull()
-    await executeAgentJob(job.id, 2)
+    const dispatch = approvals.find(Boolean)!.job
+    await executeAgentJob(job.id, 2, dispatch.eventSequence, dispatch.workerGeneration)
     await expect(prisma.agentJob.findUnique({ where: { id: job.id } })).resolves.toMatchObject({ status: "done", executionAttempt: 2, quotaHoldTokens: 0 })
     expect(planner).toHaveBeenCalledTimes(1)
     expect(review.mock.calls.map(([arg]) => arg.personaId)).toEqual(["innovation_scout", "area_chair"])

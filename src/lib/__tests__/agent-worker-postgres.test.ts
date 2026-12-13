@@ -1,7 +1,10 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import type { AgentRunInput } from "@/lib/agent-server-run"
 import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
 
-const run = vi.hoisted(() => vi.fn(async () => ({ final: "finished", nodes: [], sources: [] })))
+const run = vi.hoisted(() => vi.fn(async (_input: AgentRunInput) => ({ final: "finished", nodes: [], sources: [] })))
 vi.mock("@/auth", () => ({ auth: vi.fn() }))
 vi.mock("@/lib/agent-server-run", () => ({ runAgentOnServer: run }))
 
@@ -53,4 +56,100 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
       vi.unstubAllEnvs()
     }
   }, 15_000,
+)
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_AGENT_REDIS_URL)(
+  "recovers a SIGKILLed lease once, reuses checkpoints and fences stale writes in the same billing attempt",
+  async () => {
+    const url = process.env.SCHOLAR_TEST_AGENT_REDIS_URL!
+    vi.stubEnv("REDIS_URL", url)
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "")
+    const { prisma } = await import("@/lib/prisma")
+    const store = await import("@/lib/agent-job-store")
+    const { renewWorkerLease } = await import("@/lib/agent-job-lease")
+    const { closeAgentQueue, dispatchAgentJob } = await import("@/lib/agent-queue")
+    const { closeJobEventBus } = await import("@/lib/job-event-bus")
+    const { startAgentWorker, reconcileJobs } = await import("@/worker/agent-worker")
+    const { suspendForApproval } = await import("@/lib/agent-intervention")
+    const userId = randomUUID()
+    await prisma.user.create({ data: { id: userId } })
+    const input = { userInput: "recover work", provider: { providerId: "openai" as const, model: "mock" } }
+    const saved = { stepKey: "saved", nodeType: "research" }
+    const interrupted = { stepKey: "interrupted", nodeType: "reasoning" }
+    const release = Promise.withResolvers<void>()
+    let worker: ReturnType<typeof startAgentWorker> | undefined
+    run.mockClear()
+    try {
+      const job = await store.submitAgentJob(userId, input, null)
+      const { id } = job
+      // Separate process with its own DB connection. Only the LLM is mocked;
+      // accelerate the 30s expiry below rather than making the suite sleep.
+      const child = spawn(process.execPath, ["--import", "tsx", "-e", `
+        const { claimAgentJob } = require("./src/lib/agent-job-lease.ts")
+        claimAgentJob(process.argv[1], 1, 0).then(row => process.send(row?.status))
+        setInterval(() => {}, 1000)
+      `, id], { stdio: ["ignore", "ignore", "inherit", "ipc"] })
+      try {
+        expect(await once(child, "message", { signal: AbortSignal.timeout(6000) })).toEqual(["running", undefined])
+        expect(await renewWorkerLease(id, 1, 0)).toBe(true)
+        expect(await store.upsertJobStepWithVersion(id, 1, null, { ...saved, status: "running" })).toBe(1)
+        expect(await store.upsertJobStepWithVersion(id, 1, 1, { ...saved, status: "done", output: "paid" })).toBe(2)
+        expect(await store.upsertJobStepWithVersion(id, 1, null, { ...interrupted, status: "running" })).toBe(1)
+        await reconcileJobs(userId)
+        expect(await prisma.agentJob.findUnique({ where: { id } })).toMatchObject({ status: "running", workerGeneration: 0 })
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exited = once(child, "exit")
+          child.kill("SIGKILL")
+          await exited
+        }
+      }
+      await prisma.agentJob.update({ where: { id }, data: { workerLeaseUntil: new Date(0) } })
+      expect(await renewWorkerLease(id, 1, 0)).toBe(false)
+      expect(await store.writeJobEvent(id, 1, "direct_start", {})).toBeNull()
+      await Promise.all([reconcileJobs(userId), reconcileJobs(userId)])
+      expect(await prisma.agentJob.findUnique({ where: { id } })).toMatchObject({
+        status: "pending", executionAttempt: 1, workerGeneration: 1, workerLeaseUntil: null,
+        quotaHoldTokens: job.quotaHoldTokens, executionDeadline: job.executionDeadline,
+      })
+      expect(await store.claimAgentJob(id, 1, 0, 0)).toBeNull()
+      await dispatchAgentJob(job, "run_job")
+      run.mockImplementationOnce(async ({ checkpoint }) => {
+        await release.promise
+        await checkpoint!.save({ ...interrupted, status: "running" })
+        await checkpoint!.save({ ...interrupted, status: "done", output: "recovered" })
+        return { final: "finished", nodes: [], sources: [] }
+      })
+      worker = startAgentWorker(url)
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1), { timeout: 5000 })
+      expect(run.mock.calls[0][0].checkpoint!.completed.get("saved")).toBe("paid")
+      expect(await store.upsertJobStepWithVersion(id, 1, 1, { ...interrupted, status: "done", output: "stale" })).toBeNull()
+      expect(await store.writeJobEvent(id, 1, "direct_start", {})).toBeNull()
+      expect(await store.failStreamJob(id, "late failure", 1)).toBeNull()
+      expect(await store.finishAgentJob(id, { final: "stale", nodes: [], sources: [] }, 1)).toBeNull()
+      expect(await suspendForApproval(id, userId, 1, "pending", {
+        sessionId: id, nodeId: "review", status: "pending_approval", reason: "late",
+      })).toBeNull()
+      release.resolve()
+      await vi.waitFor(async () => {
+        expect(await prisma.agentJob.findUnique({ where: { id } })).toMatchObject({
+          status: "done", workerLeaseUntil: null, executionAttempt: 1, workerGeneration: 1, quotaHoldTokens: 0,
+        })
+      }, { timeout: 5000 })
+      expect(await store.readAgentJobSteps(id)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ...saved, status: "done", version: 2, workerGeneration: 0 }),
+        expect.objectContaining({ ...interrupted, status: "done", version: 3, workerGeneration: 1 }),
+      ]))
+      expect((await store.readJobEvents(id, 0)).map(event => event.type)).toEqual(["done"])
+      expect(run).toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await worker?.close()
+      await closeAgentQueue()
+      closeJobEventBus()
+      await prisma.user.deleteMany({ where: { id: userId } })
+      await prisma.$disconnect()
+      vi.unstubAllEnvs()
+    }
+  }, 25_000,
 )

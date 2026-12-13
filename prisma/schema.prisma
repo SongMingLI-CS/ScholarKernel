@@ -155,11 +155,14 @@ model AgentJob {
   executionDeadline DateTime?
   events         AgentJobEvent[]
   executionAttempt Int      @default(1)
+  workerGeneration Int     @default(0)
+  workerLeaseUntil DateTime?
   attemptStartSequence Int  @default(0)
   steps          AgentJobStep[]
   interventions  HumanIntervention[]
 
   @@index([status, executionDeadline])
+  @@index([status, workerLeaseUntil])
 
   @@unique([userId, idempotencyKey])
   @@index([userId, status, updatedAt])
@@ -190,6 +193,7 @@ model AgentJobStep {
   nodeType     String
   status       AgentJobStepStatus @default(running)
   attempt      Int                @default(1)
+  workerGeneration Int            @default(0)
   version      Int                @default(1)
   input        Json?
   output       Json?

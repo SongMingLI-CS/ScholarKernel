@@ -55,7 +55,28 @@ vi.mock("@/lib/agent-jobs", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userBilling: {
+      upsert: vi.fn(async ({ where }: { where: { userId: string } }) => {
+        getState(where.userId)
+        const s = getState(where.userId)
+        return { userId: where.userId, ...s, updatedAt: new Date() }
+      }),
+      update: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { userId: string }
+          data: { tokenUsed?: { increment: number }; totalSpent?: { increment: number } }
+        }) => {
+          const s = getState(where.userId)
+          if (data.tokenUsed?.increment) s.tokenUsed += data.tokenUsed.increment
+          if (data.totalSpent?.increment) s.totalSpent += data.totalSpent.increment
+          return { userId: where.userId, ...s, updatedAt: new Date() }
+        }
+      ),
       findUnique: vi.fn(async ({ where }: { where: { userId: string } }) =>
         billingState.has(where.userId) ? { userId: where.userId, ...getState(where.userId) } : null),
       createMany: vi.fn(async ({ data }: { data: { userId: string }[] }) => {
@@ -72,50 +93,6 @@ vi.mock("@/lib/prisma", () => ({
       }),
       findMany: vi.fn(async () => []),
     },
-    $transaction: vi.fn(async (cb: (tx: unknown) => Promise<unknown>) => {
-      const tx = {
-        userBilling: {
-          upsert: vi.fn(async ({ where }: { where: { userId: string } }) => {
-            getState(where.userId)
-            const s = getState(where.userId)
-            return { userId: where.userId, ...s, updatedAt: new Date() }
-          }),
-          update: vi.fn(
-            async ({
-              where,
-              data,
-            }: {
-              where: { userId: string }
-              data: { tokenUsed?: { increment: number }; totalSpent?: { increment: number } }
-            }) => {
-              const s = getState(where.userId)
-              if (data.tokenUsed?.increment) s.tokenUsed += data.tokenUsed.increment
-              if (data.totalSpent?.increment) s.totalSpent += data.totalSpent.increment
-              return { userId: where.userId, ...s, updatedAt: new Date() }
-            }
-          ),
-        },
-        tokenAuditLog: {
-          create: vi.fn(
-            async ({
-              data,
-            }: {
-              data: {
-                userId: string
-                inputTokens: number
-                outputTokens: number
-                calculatedCost: number
-              }
-            }) => {
-              const s = getState(data.userId)
-              s.auditCount += 1
-              return { id: `audit-${s.auditCount}`, ...data, createdAt: new Date() }
-            }
-          ),
-        },
-      }
-      return cb(tx)
-    }),
   },
 }))
 

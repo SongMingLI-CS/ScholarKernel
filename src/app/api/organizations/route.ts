@@ -6,6 +6,7 @@ import { withOrganization } from "@/lib/auth/rbac"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { authMode } from "@/lib/auth/config"
 import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 import { enforceRateLimit } from "@/lib/rate-limit"
 
 const id = z.string().min(1).max(128)
@@ -24,12 +25,12 @@ const change = z.union([
 export async function GET(req: Request) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId || authMode() !== "multi") return jsonError("Unauthorized", 401)
-  const organizations = await prisma.organizationMember.findMany({
+  const organizations = await withPersonalOrganization(userId, tx => tx.organizationMember.findMany({
     where: { userId },
     select: { organizationId: true, role: true, organization: {
       select: { name: true, allowedProviders: true, retentionDays: true },
     } },
-  })
+  }))
   return jsonOk({ organizations }, { headers: { "Cache-Control": "private, no-store" } })
 }
 

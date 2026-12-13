@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const tx = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
   humanIntervention: { findFirst: vi.fn(), update: vi.fn() },
   agentJob: { updateManyAndReturn: vi.fn() },
   agentJobStep: { findUnique: vi.fn(), upsert: vi.fn() },

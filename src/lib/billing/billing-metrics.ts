@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 import { getBillingSnapshot } from "./quota-gate"
 
@@ -17,7 +17,7 @@ export type BillingMetricsPayload = Awaited<ReturnType<typeof getBillingSnapshot
 export async function getUserBillingMetrics(userId: string): Promise<BillingMetricsPayload> {
   const snapshot = await getBillingSnapshot(userId)
 
-  const logs = await prisma.tokenAuditLog.findMany({
+  const logs = await withPersonalOrganization(userId, tx => tx.tokenAuditLog.findMany({
     where: { userId, jobId: { not: null } },
     orderBy: { createdAt: "desc" },
     take: 100,
@@ -28,7 +28,7 @@ export async function getUserBillingMetrics(userId: string): Promise<BillingMetr
       ttftMs: true,
       createdAt: true,
     },
-  })
+  }))
 
   const orderedJobIds: string[] = []
   for (const log of logs) {

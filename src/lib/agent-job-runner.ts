@@ -1,4 +1,5 @@
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
+import { LEASE_RENEW_MS, renewWorkerLease } from "@/lib/agent-job-lease"
 import { decryptRuntimeSecret } from "@/lib/crypto-server"
 import { runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
 import { runAgentOnServer } from "@/lib/agent-server-run"
@@ -19,7 +20,9 @@ import type { AgentJob } from "../../generated/prisma/client"
 
 async function storedRuntimeKeys(userId: string): Promise<AgentExecutorDeps["runtimeKeys"]> {
   if (isHostedMode()) return undefined
-  const setting = await prisma.userSetting.findUnique({ where: { userId }, select: { runtimeKeys: true } })
+  const setting = await withPersonalOrganization(userId, tx => tx.userSetting.findUnique({
+    where: { userId }, select: { runtimeKeys: true },
+  }))
   if (!setting?.runtimeKeys) return undefined
   const decoded: unknown = JSON.parse(await decryptRuntimeSecret(setting.runtimeKeys))
   if (!decoded || typeof decoded !== "object") throw new Error("StoredRuntimeKeysUnreadable")
@@ -32,7 +35,7 @@ async function storedRuntimeKeys(userId: string): Promise<AgentExecutorDeps["run
 
 type ProgressEvent = Exclude<keyof JobEventPayloads, "done" | "error" | "heartbeat">
 
-export async function executeAgentJob(id: string, requestedAttempt?: number, eventSequence?: number) {
+export async function executeAgentJob(id: string, requestedAttempt?: number, eventSequence?: number, generation = 0) {
   let stopMonitor: (() => void) | undefined
   let flushDeltas: (() => void) | undefined
   let job: AgentJob | null = null
@@ -40,9 +43,22 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
   const bus = jobEventBus()
 
   try {
-    job = await claimAgentJob(id, requestedAttempt, eventSequence)
+    job = await claimAgentJob(id, requestedAttempt, eventSequence, generation)
     if (!job?.userId || job.status !== "running") return
     const attempt = job.executionAttempt
+    const active = new AbortController()
+    const remainingMs = Math.max(1, (job.executionDeadline?.getTime() ?? Date.now()) - Date.now())
+    const signal = AbortSignal.any([active.signal, AbortSignal.timeout(remainingMs)])
+    let nextRenewal = Date.now() + LEASE_RENEW_MS
+    stopMonitor = createJobMonitor(async () => {
+      if (Date.now() >= nextRenewal) {
+        const renewed = await renewWorkerLease(id, attempt, generation)
+        nextRenewal = Date.now() + LEASE_RENEW_MS
+        return renewed
+      }
+      const current = await getStreamJobStatus(id)
+      return current?.status === "running" && current.executionAttempt === attempt && current.workerGeneration === generation
+    }, active)
     const run = job.runConfig as Omit<JobSubmission, "userInput" | "provider">
     const provider = job.provider as JobSubmission["provider"]
     const organizationId = job.organizationId ?? job.userId
@@ -60,14 +76,6 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       JSON.parse(JSON.stringify(payload, (_key, value: unknown) =>
         typeof value === "string" ? redactText(value) : value)) as T
 
-    const active = new AbortController()
-
-    const isCurrentAttempt = async () => {
-      const current = await getStreamJobStatus(id)
-      return current?.status === "running" && current.executionAttempt === attempt
-    }
-    const remainingMs = Math.max(1, (job.executionDeadline?.getTime() ?? Date.now()) - Date.now())
-    const signal = AbortSignal.any([active.signal, AbortSignal.timeout(remainingMs)])
     const steps = await readAgentJobSteps(id)
     const versions = new Map(steps.map(step => [step.stepKey, step.version]))
     const completed = new Map<string, unknown>(steps.filter(step => step.status === "done").map(step => [step.stepKey, step.output]))
@@ -86,7 +94,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       const safe = redact(payload)
       writes = writes.then(async () => {
         if (signal.aborted) return
-        const event = await writeJobEvent(id, attempt, type, safe)
+        const event = await writeJobEvent(id, attempt, type, safe, generation)
         if (!event) { active.abort(); return }
         await bus.publish(id, event)
       })
@@ -142,7 +150,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       onWorkflowTopologyPruned: (plan) => { void push("topology_pruned", plan) },
     }
 
-    stopMonitor = createJobMonitor(isCurrentAttempt, active)
+    signal.throwIfAborted()
     const result = await runAgentOnServer({
       userId: job.userId, jobId: id, executionAttempt: attempt, interventionSessionId: id,
       userInput: job.input, activeProvider: { ...provider, ...(upstream ? { baseUrl: upstream } : {}) },
@@ -157,7 +165,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
             signal.throwIfAborted()
             const safe = redact(step)
             if (safe.status === "error") safe.errorMessage = sanitizeAgentErrorText(safe.errorMessage)
-            const version = await upsertJobStepWithVersion(id, attempt, versions.get(step.stepKey) ?? null, safe)
+            const version = await upsertJobStepWithVersion(id, attempt, versions.get(step.stepKey) ?? null, safe, generation)
             if (version === null) throw new JobCheckpointWriteError()
             versions.set(step.stepKey, version)
           } catch (error) {
@@ -172,7 +180,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
     delta.flush()
     await writes
     signal.throwIfAborted()
-    const done = await finishAgentJob(id, redact(result), attempt)
+    const done = await finishAgentJob(id, redact(result), attempt, generation)
     if (!done) throw new Error("AgentJobAttemptEnded")
     await bus.publish(id, done)
   } catch (error) {
@@ -181,7 +189,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
     try {
       await writes
       if (error instanceof JobAwaitingApproval && job?.userId) {
-        const pending = await suspendForApproval(id, job.userId, job.executionAttempt, error.stepKey, error.event)
+        const pending = await suspendForApproval(id, job.userId, job.executionAttempt, error.stepKey, error.event, generation)
         if (pending) await bus.publish(id, pending)
         return
       }
@@ -194,7 +202,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       : "AgentJobExecutionFailed"
     if (!job) throw new Error("AgentJobClaimFailed")
     try {
-      const result = await failStreamJob(id, message, job.executionAttempt, replan ? "replan" : undefined)
+      const result = await failStreamJob(id, message, job.executionAttempt, replan ? "replan" : undefined, generation)
       if (result?.event) await bus.publish(id, result.event)
       if (result?.event) console.error("[agent job] execution failed", id, message)
     } catch {

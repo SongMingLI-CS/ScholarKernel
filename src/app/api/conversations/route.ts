@@ -1,7 +1,7 @@
 import { auth } from "@/auth"
 import { jsonError, jsonOk } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 import { isAuthEnabled } from "@/lib/session-auth"
 
 function parseLimit(raw: string | null, fallback = 50, max = 100) {
@@ -19,7 +19,7 @@ export async function GET(req: Request) {
     const limit = parseLimit(url.searchParams.get("limit"))
     const cursor = url.searchParams.get("cursor")?.trim() || undefined
 
-    const conversations = await prisma.conversation.findMany({
+    const conversations = await withPersonalOrganization(userId, tx => tx.conversation.findMany({
       where: conversationOwnerWhere(userId),
       orderBy: [{ isPinned: "desc" }, { updatedAt: "desc" }],
       ...(paginate ? { take: limit + 1 } : {}),
@@ -31,7 +31,7 @@ export async function GET(req: Request) {
         createdAt: true,
         updatedAt: true,
       },
-    })
+    }))
 
     if (!paginate) {
       return jsonOk(conversations)
@@ -55,30 +55,32 @@ export async function POST(req: Request) {
   if (!userId) return jsonError("Unauthorized", 401)
   try {
     const session = isAuthEnabled() ? await auth() : null
-    const existingUser = await prisma.user.findUnique({ where: { id: userId } })
-    if (!existingUser) {
-      await prisma.user.upsert({
-        where: { id: userId },
-        update: {},
-        create: {
-          id: userId,
-          email: session?.user?.email || `${userId}@placeholder.com`,
-          name: session?.user?.name || "Academic User",
+    return await withPersonalOrganization(userId, async tx => {
+      const existingUser = await tx.user.findUnique({ where: { id: userId } })
+      if (!existingUser) {
+        await tx.user.upsert({
+          where: { id: userId },
+          update: {},
+          create: {
+            id: userId,
+            email: session?.user?.email || `${userId}@placeholder.com`,
+            name: session?.user?.name || "Academic User",
+          },
+        })
+      }
+
+      const conversation = await tx.conversation.create({
+        data: { title: "新对话", userId },
+        select: {
+          id: true,
+          title: true,
+          isPinned: true,
+          createdAt: true,
+          updatedAt: true,
         },
       })
-    }
-
-    const conversation = await prisma.conversation.create({
-      data: { title: "新对话", userId },
-      select: {
-        id: true,
-        title: true,
-        isPinned: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+      return jsonOk(conversation, { status: 201 })
     })
-    return jsonOk(conversation, { status: 201 })
   } catch (e) {
     console.error("[POST /api/conversations]", e)
     return jsonError("Failed to create conversation", 500)

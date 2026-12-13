@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization, withJobScope } from "@/lib/auth/tenant"
 import { serializeAgentJobError } from "@/lib/agent-job-errors"
 import {
   mergePeerReviewCheckpoint,
@@ -39,28 +39,28 @@ export type AgentJobFailInput = {
 }
 
 export async function createAgentJob(userId: string, input: AgentJobCreateInput) {
-  return prisma.agentJob.create({
+  return withPersonalOrganization(userId, tx => tx.agentJob.create({
     data: {
       userId,
       status: "pending",
       input: input.userInput,
       provider: input.provider,
     },
-  })
+  }))
 }
 
 export async function markAgentJobRunning(id: string) {
-  return prisma.agentJob.update({
+  return withJobScope(id, undefined, tx => tx.agentJob.update({
     where: { id },
     data: { status: "running" },
-  })
+  }))
 }
 
 export async function updateAgentJobCheckpoint(id: string, checkpoint: AgentJobCheckpoint) {
-  return prisma.agentJob.update({
+  return withJobScope(id, undefined, tx => tx.agentJob.update({
     where: { id },
     data: { checkpoint: checkpoint as Prisma.InputJsonValue },
-  })
+  }))
 }
 
 /** 合并写入 Multi-Agent Peer Review 阶段快照（秒级持久化，供断点续跑）。 */
@@ -83,14 +83,14 @@ export async function completeAgentJob(
   id: string,
   result: { final: string; nodes: unknown[]; sources: unknown[] }
 ) {
-  return prisma.agentJob.update({
+  return withJobScope(id, undefined, tx => tx.agentJob.update({
     where: { id },
     data: {
       status: "done",
       result: result as Prisma.InputJsonValue,
       checkpoint: { phase: "done", nodes: result.nodes, sources: result.sources } as Prisma.InputJsonValue,
     },
-  })
+  }))
 }
 
 /**
@@ -117,7 +117,7 @@ export async function failAgentJob(
 
   let existing: AgentJob | null = null
   try {
-    existing = await prisma.agentJob.findUnique({ where: { id } })
+    existing = await withJobScope(id, undefined, tx => tx.agentJob.findUnique({ where: { id } }))
   } catch {
     // 读不到历史 checkpoint 不能阻断「把错误写进去」这件更重要的事
     existing = null
@@ -140,7 +140,7 @@ export async function failAgentJob(
   const prev = existing?.checkpoint
   const shouldWriteCheckpoint = Boolean(prev) || Boolean(checkpoint)
 
-  return prisma.agentJob.update({
+  return withJobScope(id, undefined, tx => tx.agentJob.update({
     where: { id },
     data: {
       status: "error",
@@ -151,15 +151,15 @@ export async function failAgentJob(
         ? { checkpoint: mergeErrorCheckpoint(prev, checkpoint) as Prisma.InputJsonValue }
         : {}),
     },
-  })
+  }))
 }
 
 /** 异步写入 AgentJob 可观测性字段；不阻塞 API 响应。 */
 export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJobFailInput = {}) {
   const { errorMessage, errorStack } = serializeAgentJobError(error)
-  const write = async () => {
+  const write = () => withPersonalOrganization(userId, async tx => {
     if (ctx.jobId) {
-      const owned = await prisma.agentJob.findFirst({ where: { id: ctx.jobId, userId } })
+      const owned = await tx.agentJob.findFirst({ where: { id: ctx.jobId, userId } })
       if (owned) {
         if (owned.executionDeadline) return
         // 与 failAgentJob 同一条铁律：已完成的任务不被事后错误改写。
@@ -168,7 +168,7 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
           console.warn("[persistAgentJobError] job already done, skip:", ctx.jobId)
           return
         }
-        await prisma.agentJob.update({
+        await tx.agentJob.update({
           where: { id: ctx.jobId },
           data: {
             status: "error",
@@ -182,12 +182,12 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
       }
     }
 
-    const active = await prisma.agentJob.findFirst({
+    const active = await tx.agentJob.findFirst({
       where: { userId, executionDeadline: null, status: { in: ["pending", "running"] } },
       orderBy: { updatedAt: "desc" },
     })
     if (active) {
-      await prisma.agentJob.update({
+      await tx.agentJob.update({
         where: { id: active.id },
         data: {
           status: "error",
@@ -201,7 +201,7 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
     }
 
     if (ctx.userInput?.trim()) {
-      await prisma.agentJob.create({
+      await tx.agentJob.create({
         data: {
           userId,
           status: "error",
@@ -214,7 +214,7 @@ export function persistAgentJobError(userId: string, error: unknown, ctx: AgentJ
         },
       })
     }
-  }
+  })
 
   return write().catch(() => {
     console.error("[persistAgentJobError] error state could not be persisted")
@@ -226,7 +226,7 @@ export async function updateAgentJobWorkflowTopology(
   nodes: unknown[],
   extra?: Partial<AgentJobCheckpoint>
 ) {
-  const job = await prisma.agentJob.findUnique({ where: { id }, select: { checkpoint: true } })
+  const job = await withJobScope(id, undefined, tx => tx.agentJob.findUnique({ where: { id }, select: { checkpoint: true } }))
   const prev =
     job?.checkpoint && typeof job.checkpoint === "object"
       ? (job.checkpoint as AgentJobCheckpoint)
@@ -240,5 +240,5 @@ export async function updateAgentJobWorkflowTopology(
 }
 
 export async function getAgentJobForUser(id: string, userId: string) {
-  return prisma.agentJob.findFirst({ where: { id, userId } })
+  return withPersonalOrganization(userId, tx => tx.agentJob.findFirst({ where: { id, userId } }))
 }

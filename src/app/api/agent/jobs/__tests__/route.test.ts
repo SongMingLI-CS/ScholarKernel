@@ -100,7 +100,7 @@ describe("agent jobs HTTP workflow", () => {
     const replay = await second.text()
     expect(replay.match(/^id: \d+$/gm)).toEqual(["id: 3", "id: 4"])
     expect(replay).toContain(final)
-    expect(state.read).toHaveBeenLastCalledWith("job-one", 2)
+    expect(state.read).toHaveBeenLastCalledWith("job-one", 2, "user-a")
   })
 
   it("uses a 15-second heartbeat without consuming an event ID", async () => {
@@ -154,7 +154,7 @@ describe("agent jobs HTTP workflow", () => {
     const res = await GET(new Request(base + "/job-one/stream"), context)
     expect(res.headers.get("X-Agent-Start-After")).toBe("8")
     expect(await res.text()).toContain("restored")
-    expect(state.read).toHaveBeenCalledWith("job-one", 8)
+    expect(state.read).toHaveBeenCalledWith("job-one", 8, "user-a")
   })
 
   it("returns an idempotent cancellation response", async () => {

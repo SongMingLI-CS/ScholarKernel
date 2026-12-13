@@ -19,6 +19,8 @@ vi.mock("@/lib/crypto-server", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userSetting: {
       upsert,
       update,

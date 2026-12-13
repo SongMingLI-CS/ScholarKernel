@@ -3,17 +3,17 @@ import { NextResponse } from "next/server"
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
 import type { ConversationPatchBody } from "@/lib/db-types"
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 type RouteCtx = { params: Promise<{ id: string }> }
 
 async function findOwnedConversation(req: Request, id: string) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return { userId: null as string | null, row: null }
-  const row = await prisma.conversation.findFirst({
+  const row = await withPersonalOrganization(userId, tx => tx.conversation.findFirst({
     where: { id, ...conversationOwnerWhere(userId) },
     select: { id: true },
-  })
+  }))
   return { userId, row }
 }
 
@@ -34,7 +34,7 @@ export async function GET(req: Request, ctx: RouteCtx) {
     const msgLimit = parseLimit(url.searchParams.get("msgLimit"))
     const msgCursor = url.searchParams.get("msgCursor")?.trim() || undefined
 
-    const conversation = await prisma.conversation.findFirst({
+    const conversation = await withPersonalOrganization(userId, tx => tx.conversation.findFirst({
       where: { id, ...conversationOwnerWhere(userId) },
       include: {
         ...(includeCanvas ? { documents: { orderBy: { updatedAt: "desc" }, take: 1 } } : {}),
@@ -46,7 +46,7 @@ export async function GET(req: Request, ctx: RouteCtx) {
             }
           : { orderBy: { createdAt: "asc" } },
       },
-    })
+    }))
     if (!conversation) return jsonError("Conversation not found", 404)
 
     const { documents, messages, ...rest } = conversation
@@ -81,7 +81,7 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
     }
     if (!existing) return jsonError("Conversation not found", 404)
 
-    const conversation = await prisma.conversation.update({
+    const conversation = await withPersonalOrganization(userId, tx => tx.conversation.update({
       where: { id },
       data: {
         ...(body.title !== undefined ? { title: body.title.trim() || "新对话" } : {}),
@@ -94,7 +94,7 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
         createdAt: true,
         updatedAt: true,
       },
-    })
+    }))
     return jsonOk(conversation)
   } catch (e) {
     console.error("[PATCH /api/conversations/[id]]", e)
@@ -109,7 +109,7 @@ export async function DELETE(req: Request, ctx: RouteCtx) {
     if (!userId) return jsonError("Unauthorized", 401)
     if (!existing) return jsonError("Conversation not found", 404)
 
-    await prisma.conversation.delete({ where: { id } })
+    await withPersonalOrganization(userId, tx => tx.conversation.delete({ where: { id } }))
     return new NextResponse(null, { status: 204 })
   } catch (e) {
     console.error("[DELETE /api/conversations/[id]]", e)

@@ -3,7 +3,7 @@ import { context, propagation } from "@opentelemetry/api"
 import { isHostedMode } from "@/lib/deployment-mode"
 
 export const agentQueueName = "scholarkernel-agent"
-export type JobDispatch = { id: string; executionAttempt: number; eventSequence: number }
+export type JobDispatch = { id: string; executionAttempt: number; eventSequence: number; workerGeneration?: number }
 export type AgentQueuePayload = JobDispatch & { traceparent?: string }
 type AgentTask = "run_job" | "resume_job"
 const state = globalThis as typeof globalThis & { scholarAgentQueue?: Queue<AgentQueuePayload> }
@@ -33,10 +33,10 @@ function getQueue() {
 }
 
 // Never put prompts, user credentials, provider payloads or payment metadata in the queue.
-export async function dispatchAgentJob({ id, executionAttempt, eventSequence }: JobDispatch, task: AgentTask) {
+export async function dispatchAgentJob({ id, executionAttempt, eventSequence, workerGeneration = 0 }: JobDispatch, task: AgentTask) {
   if (inlineAgentEnabled()) {
     const { executeAgentJob } = await import("@/lib/agent-job-runner")
-    await executeAgentJob(id, executionAttempt, eventSequence)
+    await executeAgentJob(id, executionAttempt, eventSequence, workerGeneration)
     return
   }
   const carrier: Record<string, string> = {}
@@ -44,8 +44,8 @@ export async function dispatchAgentJob({ id, executionAttempt, eventSequence }: 
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      getQueue().add(task, { id, executionAttempt, eventSequence, traceparent: carrier.traceparent }, {
-        jobId: `${id}-a${executionAttempt}-s${eventSequence}`,
+      getQueue().add(task, { id, executionAttempt, eventSequence, workerGeneration, traceparent: carrier.traceparent }, {
+        jobId: `${id}-a${executionAttempt}-s${eventSequence}-g${workerGeneration}`,
       }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("QueueTimeout")), 3000) }),
     ])

@@ -16,6 +16,8 @@ vi.mock("@/lib/agent-server-run", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userBilling: {
       findUnique: vi.fn(async ({ where }: { where: { userId: string } }) => ({
         userId: where.userId,

@@ -9,6 +9,8 @@ const { create, findFirst, findUnique, update } = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     agentJob: { create, findFirst, findUnique, update },
   },
 }))

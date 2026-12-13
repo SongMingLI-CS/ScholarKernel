@@ -1,7 +1,7 @@
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
 import type { PatchDocumentBody } from "@/lib/db-types"
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 type RouteCtx = { params: Promise<{ id: string; docId: string }> }
 
@@ -9,16 +9,16 @@ async function findOwnedDocument(req: Request, conversationId: string, docId: st
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return { userId: null as string | null, document: null }
 
-  const conversation = await prisma.conversation.findFirst({
+  const conversation = await withPersonalOrganization(userId, tx => tx.conversation.findFirst({
     where: { id: conversationId, ...conversationOwnerWhere(userId) },
     select: { id: true },
-  })
+  }))
   if (!conversation) return { userId, document: null }
 
-  const document = await prisma.document.findFirst({
+  const document = await withPersonalOrganization(userId, tx => tx.document.findFirst({
     where: { id: docId, conversationId },
     select: { id: true, conversationId: true, version: true },
-  })
+  }))
   return { userId, document }
 }
 
@@ -37,7 +37,7 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
     const nextVersion =
       body.content !== undefined ? existing.version + 1 : existing.version
 
-    const document = await prisma.document.update({
+    const document = await withPersonalOrganization(userId, tx => tx.document.update({
       where: { id: docId },
       data: {
         ...(body.title !== undefined ? { title: body.title.trim() || "未命名文档" } : {}),
@@ -52,7 +52,7 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
         createdAt: true,
         updatedAt: true,
       },
-    })
+    }))
 
     return jsonOk({
       ...document,

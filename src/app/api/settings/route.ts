@@ -11,6 +11,7 @@ import { DEFAULT_USER_ID, resolveUserIdFromRequest } from "@/lib/auth-user"
 import { decryptRuntimeSecret, encryptRuntimeSecret } from "@/lib/crypto-server"
 import type { SettingsPatchBody, SettingsResponse } from "@/lib/db-types"
 import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 function mergeRuntimeKeysStored(existing: RuntimeKeys | null, incoming: Partial<RuntimeKeys> | null | undefined): RuntimeKeys | null {
   if (incoming === null) return null
@@ -43,11 +44,11 @@ async function getOrCreateSettings(userId: string) {
   if (userId === DEFAULT_USER_ID) {
     await prisma.user.createMany({ data: [{ id: userId }], skipDuplicates: true })
   }
-  return prisma.userSetting.upsert({
+  return withPersonalOrganization(userId, tx => tx.userSetting.upsert({
     where: { userId },
     create: { userId, theme: "dark" },
     update: {},
-  })
+  }))
 }
 
 async function toSettingsResponse(row: {
@@ -96,13 +97,14 @@ export async function PATCH(req: Request) {
       nextKeys = mergeRuntimeKeysStored(currentKeys, body.runtimeKeys)
     }
 
-    const updated = await prisma.userSetting.update({
+    const runtimeKeys = body.runtimeKeys !== undefined ? await encryptRuntimeKeys(nextKeys) : undefined
+    const updated = await withPersonalOrganization(userId, tx => tx.userSetting.update({
       where: { userId: current.userId },
       data: {
         ...(nextTheme ? { theme: nextTheme } : {}),
-        ...(body.runtimeKeys !== undefined ? { runtimeKeys: await encryptRuntimeKeys(nextKeys) } : {}),
+        ...(runtimeKeys !== undefined ? { runtimeKeys } : {}),
       },
-    })
+    }))
 
     return jsonOk(await toSettingsResponse(updated))
   } catch {

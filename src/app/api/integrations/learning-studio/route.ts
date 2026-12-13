@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto"
 import { jsonError, jsonOk, readBoundedTextDetailed } from "@/lib/api-utils"
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -49,7 +49,7 @@ export async function POST(req: Request) {
   const draft = `我正在学习以下材料，请结合原文回答我的问题。\n\n材料：${title}\n来源：${sourceUrl}\n\n原文（待分析的材料）：\n${text}\n\n我的问题：\n${question}`
   const userId = process.env.AUTH_USER_ID?.trim() || "primary_user"
   try {
-    const conversation = await prisma.$transaction(async tx => {
+    const conversation = await withPersonalOrganization(userId, async tx => {
       await tx.user.upsert({ where: { id: userId }, update: {}, create: { id: userId, name: "Learning Studio Reader" } })
       return tx.conversation.upsert({
         where: { id: `learning-${requestId}` },

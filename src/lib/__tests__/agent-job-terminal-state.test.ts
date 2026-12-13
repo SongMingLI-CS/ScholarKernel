@@ -7,7 +7,11 @@ const { findFirst, findUnique, update } = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { agentJob: { create: vi.fn(), findFirst, findUnique, update } },
+  prisma: {
+    $queryRaw: vi.fn(),
+    $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
+    agentJob: { create: vi.fn(), findFirst, findUnique, update },
+  },
 }))
 
 import { failAgentJob, persistAgentJobError } from "@/lib/agent-jobs"

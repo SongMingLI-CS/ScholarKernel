@@ -94,10 +94,10 @@ export function startDocumentWorker(redisUrl: string) {
   worker.on("failed", () => console.warn("[library] ingestion attempt failed"))
   async function reconcile() {
     try {
-      const pending = await prisma.libraryDocument.findMany({
-        where: { status: "queued", updatedAt: { lt: new Date(Date.now() - 30_000) } },
-        select: { id: true, userId: true }, orderBy: { updatedAt: "asc" }, take: 200,
-      })
+      const pending = await prisma.$queryRaw<{ id: string; userId: string }[]>`
+        SELECT id, "userId" FROM "sk_document_queue"
+        WHERE "updatedAt" < ${new Date(Date.now() - 30_000)} ORDER BY "updatedAt" LIMIT 200
+      `
       await enqueueDocuments(pending, redisUrl)
     } catch {
       console.warn("[library] queued document reconciliation interrupted")

@@ -1,5 +1,6 @@
 import { type OrganizationRole, Prisma } from "../../../generated/prisma/client"
 import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 export type Permission = "read" | "write" | "manage" | "billing"
 const permissions: Record<OrganizationRole, Permission[]> = {
@@ -18,6 +19,10 @@ export async function withOrganization<T>(
   operation: (tx: Prisma.TransactionClient, role: OrganizationRole) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async tx => {
+    // RLS also protects memberships. Establish the candidate scope for the
+    // membership lock only; never run the caller before authorization.
+    await tx.$queryRaw`SELECT set_config('app.current_org_id', ${organizationId}, true),
+                             set_config('app.current_actor_id', ${userId}, true)`
     // Serialize management operations before any ownership transfer upgrades the row lock.
     const lock = permission === "manage" ? Prisma.sql`FOR UPDATE` : Prisma.sql`FOR SHARE`
     const [membership] = await tx.$queryRaw<{ role: OrganizationRole }[]>`
@@ -25,16 +30,14 @@ export async function withOrganization<T>(
       WHERE "organizationId" = ${organizationId} AND "userId" = ${userId} ${lock}
     `
     if (!membership || !can(membership.role, permission)) throw new Error("Forbidden")
-    // Equivalent to SET LOCAL, with a bound value. Never leak context to a pooled connection.
-    await tx.$queryRaw`SELECT set_config('app.current_org_id', ${organizationId}, true)`
     return operation(tx, membership.role)
   })
 }
 
 export async function assertProviderAllowed(organizationId: string, providerId: string) {
-  const org = await prisma.organization.findUnique({
+  const org = await withPersonalOrganization(organizationId, tx => tx.organization.findUnique({
     where: { id: organizationId }, select: { allowedProviders: true },
-  })
+  }))
   if (!org || (org.allowedProviders.length && !org.allowedProviders.includes(providerId))) {
     throw new Error("ProviderNotAllowed")
   }

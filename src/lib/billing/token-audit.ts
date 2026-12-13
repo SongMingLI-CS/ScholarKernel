@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { Prisma } from "../../../generated/prisma/client"
 
-import { prisma } from "@/lib/prisma"
+import { withPersonalOrganization } from "@/lib/auth/tenant"
 
 import { calculateTokenCost, calculateTokenCostMicroUsd, DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
 import { debitLateJobUsage, lockBillingAccount } from "./ledger"
@@ -11,12 +11,14 @@ export type { RecordTokenUsageInput } from "./token-usage-bridge"
 export { extractUsageCounts } from "./token-usage-bridge"
 
 export async function ensureUserBilling(userId: string) {
-  const account = await prisma.userBilling.findUnique({ where: { userId } })
-  if (account) return account
-  await prisma.userBilling.createMany({
-    data: [{ userId, tokenQuota: DEFAULT_FREE_TOKEN_QUOTA }], skipDuplicates: true,
+  return withPersonalOrganization(userId, async tx => {
+    const account = await tx.userBilling.findUnique({ where: { userId } })
+    if (account) return account
+    await tx.userBilling.createMany({
+      data: [{ userId, tokenQuota: DEFAULT_FREE_TOKEN_QUOTA }], skipDuplicates: true,
+    })
+    return tx.userBilling.findUniqueOrThrow({ where: { userId } })
   })
-  return prisma.userBilling.findUniqueOrThrow({ where: { userId } })
 }
 
 export async function recordTokenUsage(input: RecordTokenUsageInput): Promise<void> {
@@ -29,7 +31,7 @@ export async function recordTokenUsage(input: RecordTokenUsageInput): Promise<vo
   const calculatedCost = calculateTokenCost(input.modelUsed, inputTokens, outputTokens)
   const calculatedCostMicroUsd = calculateTokenCostMicroUsd(input.modelUsed, inputTokens, outputTokens)
 
-  await prisma.$transaction(async (tx) => {
+  await withPersonalOrganization(input.userId, async tx => {
     if (input.idempotencyKey) await lockBillingAccount(tx, input.userId)
     else await ensureUserBillingInTx(tx, input.userId)
 

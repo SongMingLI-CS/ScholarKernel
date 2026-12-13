@@ -1,19 +1,34 @@
 import { prisma } from "@/lib/prisma"
-import { can } from "@/lib/auth/rbac"
+import type { Prisma } from "../../../generated/prisma/client"
+
+export class DocumentAccessDenied extends Error {
+  constructor() { super("Forbidden") }
+}
+
+/** Grant one document, never the whole owner's organization, to an editor.
+ * Recheck under the same transaction as the revision or update. */
+export async function withDocumentAccess<T>(
+  userId: string, id: string, run: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  if (!userId || !id) throw new DocumentAccessDenied()
+  return prisma.$transaction(async tx => {
+    const [check] = await tx.$queryRaw<{ allowed: boolean }[]>`
+      SELECT sk_can_edit_document(${id}, ${userId}) AS allowed
+    `
+    if (!check?.allowed) throw new DocumentAccessDenied()
+    await tx.$queryRaw`SELECT set_config('app.current_actor_id', ${userId}, true),
+                             set_config('app.current_document_id', ${id}, true)`
+    return run(tx)
+  })
+}
 
 export async function canEditDocument(userId: string, id: string) {
-  const doc = await prisma.document.findUnique({
-    where: { id },
-    select: {
-      conversation: { select: { userId: true } },
-      editors: { where: { userId }, select: { userId: true } },
-      organization: { select: { personalUserId: true, members: { where: { userId }, select: { role: true } } } },
-    },
-  })
-  if (!doc) return false
-  if (doc.conversation.userId === userId || doc.editors.length) return true
-  const role = doc.organization?.members[0]?.role
-  return !!role && !doc.organization?.personalUserId && can(role, "write")
+  try {
+    return await withDocumentAccess(userId, id, async () => true)
+  } catch (error) {
+    if (error instanceof DocumentAccessDenied) return false
+    throw error
+  }
 }
 
 export function ticketSecret() {
