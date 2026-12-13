@@ -30,7 +30,11 @@
     "db:verify-vector": "node --import tsx scripts/ops/vector-index.ts",
     "ops:worker-health": "node --import tsx scripts/ops/worker-health.ts",
     "ops:check": "node --import tsx scripts/ops/preflight.ts",
-    "ops:rehearse": "bash scripts/ops/rehearse.sh"
+    "ops:rehearse": "bash scripts/ops/rehearse.sh",
+    "eval:retrieval": "node --import tsx evals/retrieval-quality.ts",
+    "ops:release": "node scripts/ops/release.mjs",
+    "ops:recovery": "node --import tsx scripts/ops/recovery.ts",
+    "release:check": "node --import tsx scripts/acceptance/check.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.71",
@@ -44,7 +48,10 @@
     "@hocuspocus/provider": "^3.4.4",
     "@hocuspocus/server": "^3.4.4",
     "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
     "@opentelemetry/sdk-node": "^0.302.0",
     "@prisma/adapter-neon": "^7.8.0",
     "@prisma/adapter-pg": "^7.8.0",
