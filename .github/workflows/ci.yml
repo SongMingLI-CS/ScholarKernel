@@ -33,6 +33,11 @@ jobs:
       DIRECT_URL: postgresql://postgres:password@localhost:5432/testdb
       ENCRYPTION_SECRET: ci-test-encryption-secret
 
+      RESTRICTED_SUITES: >-
+        src/lib/auth/__tests__/tenant-roles-postgres.test.ts
+        src/lib/ops/__tests__/runtime-role-postgres.test.ts
+        src/lib/__tests__/collaboration-authorization-postgres.test.ts
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -50,7 +55,14 @@ jobs:
         run: npm run db:migrate
 
       - name: Unit and integration tests
-        run: npm test -- --exclude src/lib/auth/__tests__/tenant-roles-postgres.test.ts
+        run: |
+          read -ra suites <<< "$RESTRICTED_SUITES"
+          exclude=()
+          for suite in "${suites[@]}"; do
+            test -f "$suite"
+            exclude+=(--exclude "$suite")
+          done
+          npm test -- "${exclude[@]}"
         env:
           SCHOLAR_TEST_JOB_DB: "1"
           SCHOLAR_TEST_REDIS_URL: redis://127.0.0.1:6379/5
@@ -74,7 +86,8 @@ jobs:
           unset DIRECT_URL MIGRATION_DATABASE_URL
           export DATABASE_URL="postgresql://sk_web:$web_pw@localhost:5432/testdb"
           export WORKER_DATABASE_URL="postgresql://sk_worker:$worker_pw@localhost:5432/testdb"
-          npm test -- src/lib/auth/__tests__/tenant-roles-postgres.test.ts
+          read -ra suites <<< "$RESTRICTED_SUITES"
+          npm test -- --maxWorkers=1 --minWorkers=1 "${suites[@]}"
 
       - name: Academic regression gate
         run: npm run eval
