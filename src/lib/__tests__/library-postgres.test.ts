@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
+// Keep consumers of the same disposable BullMQ queue in one Vitest process.
+import "./document-ingest-cases"
 
 it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && process.env.SCHOLAR_TEST_REDIS_URL)(
   "runs a real 55-paper import through BullMQ and scopes hybrid retrieval and previews by owner", async () => {

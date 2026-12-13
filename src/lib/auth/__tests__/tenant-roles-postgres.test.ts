@@ -170,13 +170,27 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
     })
     expect(await worker.$queryRaw`SELECT id, "userId" FROM sk_document_queue WHERE id = ${doc.id}`)
       .toEqual([{ id: doc.id, userId: a }])
+    const [grant] = await web.$queryRaw<{ readable: boolean }[]>`
+      SELECT has_table_privilege('"DocumentIngestCheckpoint"', 'SELECT') AS readable
+    `
+    expect(grant.readable).toBe(false)
     await runAsWorker(async () => {
       const { withOrganization: work } = await import("../rbac")
-      await work(a, a, "write", async tx => {
-        expect(await tx.project.count()).toBe(1)
-        await tx.libraryDocument.update({ where: { id: doc.id }, data: { status: "ready" } })
-        await tx.documentChunk.create({ data: { documentId: doc.id, ordinal: 0, text: "Passage" } })
-      })
+      const { claimDocument, checkpointBatch, publishDocument } = await import("@/lib/document/ingest-store")
+      const { inputHash } = await import("@/lib/document/ingest")
+      const task = { id: doc.id, userId: a, ingestGeneration: doc.ingestGeneration }
+      expect(await claimDocument({ ...task, userId: b })).toBeNull()
+      expect(await claimDocument(task)).toMatchObject({ status: "processing" })
+      const hash = inputHash("Passage")
+      expect(await checkpointBatch(task, "mock", [hash], [Array(1536).fill(1)])).toBe(true)
+      expect(await work(a, a, "read", tx => tx.documentIngestCheckpoint.count())).toBe(1)
+      expect(await work(b, b, "read", tx => tx.documentIngestCheckpoint.count())).toBe(0)
+      expect(await worker.documentIngestCheckpoint.count()).toBe(0)
+      expect(await publishDocument(task, "mock", [hash], {
+        title: "Paper", content: "Passage", sections: [], formulas: [],
+        chunks: [{ text: "Passage", page: 1, sectionTitle: "Abstract" }],
+      })).toBe(true)
+      expect(await work(a, a, "read", tx => tx.documentIngestCheckpoint.count())).toBe(0)
     })
     expect(await withOrganization(a, a, "read", tx => tx.documentChunk.count())).toBe(1)
     expect(await withOrganization(b, b, "read", tx => tx.documentChunk.count())).toBe(0)
