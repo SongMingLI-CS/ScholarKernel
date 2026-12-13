@@ -118,6 +118,23 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
       expect(await tx.conversation.count()).toBe(0)
       expect(await tx.userBilling.count()).toBe(0)
       await tx.documentRevision.create({ data: { documentId: shared, actorId: b, version: 1, content: "" } })
+      // The first replica seeds an existing Markdown revision via INSERT … ON CONFLICT.
+      // This requires UPDATE(state), not a general right to rewrite history.
+      const state = Buffer.from([0, 0])
+      const seed = await tx.documentRevision.upsert({
+        where: { documentId_version: { documentId: shared, version: 1 } },
+        create: { documentId: shared, actorId: b, version: 1, content: "", state },
+        update: { state },
+      })
+      expect(Array.from(seed.state ?? [])).toEqual([0, 0])
+      const [acl] = await tx.$queryRaw<{ editable: boolean }[]>`
+        SELECT has_column_privilege('"DocumentRevision"', 'content', 'UPDATE') AS editable
+      `
+      expect(acl.editable).toBe(false)
+      const overwrite = await tx.documentRevision.updateMany({
+        where: { id: seed.id }, data: { state: Buffer.from([1]) },
+      })
+      expect(overwrite.count).toBe(0)
       await tx.document.update({ where: { id: shared }, data: { version: 2, content: "shared" } })
     })
     expect(await scoped(a, tx => tx.documentRevision.count())).toBe(1)

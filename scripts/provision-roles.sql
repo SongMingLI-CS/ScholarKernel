@@ -25,6 +25,9 @@ GRANT SELECT, INSERT, UPDATE ON "Organization", "UserSetting" TO :"app_role";
 GRANT SELECT, INSERT ON "Workspace", "Document", "DocumentRevision", "AgentJob", "BillingWebhookEvent"
   TO :"app_role";
 GRANT UPDATE ("content", "title", "version", "updatedAt") ON "Document" TO :"app_role";
+-- A collaboration replica seeds the Yjs snapshot on an existing Markdown
+-- revision. The historical text, author and version remain append-only.
+GRANT UPDATE ("state") ON "DocumentRevision" TO :"app_role";
 GRANT SELECT ON "DocumentChunk" TO :"app_role";
 
 -- Both runtimes need the policies, job mutations, append-only events and accounting.
