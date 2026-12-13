@@ -5,7 +5,8 @@ const expected = { migrate: "scholarkernel", worker: "sk_worker", maintenance: "
   collaboration: "sk_web", "scholarkernel-web": "sk_web" }
 for (const [service, role] of Object.entries(expected)) {
   const env = services[service]?.environment || {}
-  if (new URL(env.DATABASE_URL).username !== role || env.POSTGRES_PASSWORD ||
+  if ((service !== "migrate" && env.NODE_ENV !== "production") ||
+      new URL(env.DATABASE_URL).username !== role || env.POSTGRES_PASSWORD ||
       env.DIRECT_URL || env.WORKER_DATABASE_URL || env.MIGRATION_DATABASE_URL) {
     throw new Error("Role assignment mismatch: " + service)
   }

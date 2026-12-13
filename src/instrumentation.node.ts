@@ -1,9 +1,11 @@
 import { assertEncryptionSecretForProduction } from "@/lib/crypto-server"
 import { ensureLogsDir } from "@/lib/logs.node"
 import { startTelemetry, closeTelemetry } from "@/lib/telemetry.node"
+import { assertRuntimeRole } from "@/lib/ops/runtime-role"
 
-export function register() {
+export async function register() {
   assertEncryptionSecretForProduction()
+  await assertRuntimeRole("web")
   ensureLogsDir()
   startTelemetry()
   if (process.env.NEXT_MANUAL_SIG_HANDLE !== "1") return

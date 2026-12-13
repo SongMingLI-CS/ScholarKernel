@@ -1,4 +1,5 @@
 import Redis from "ioredis"
+import { assertRuntimeRole, enforceRuntimeRoles } from "@/lib/ops/runtime-role"
 import { prisma } from "@/lib/prisma"
 
 export const runtime = "nodejs"
@@ -17,7 +18,8 @@ export async function GET() {
       redis.on("error", () => { /* The probe reports dependency failures via HTTP 503. */ })
     }
     const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 2000) })
-    const checks = Promise.all([prisma.$queryRaw`SELECT 1`, redis?.ping()]).then(([, pong]) => !redis || pong === "PONG")
+    const sql = enforceRuntimeRoles() ? assertRuntimeRole("web") : prisma.$queryRaw`SELECT 1`
+    const checks = Promise.all([sql, redis?.ping()]).then(([, pong]) => !redis || pong === "PONG")
     ready = await Promise.race([checks, timeout])
   } catch {
     ready = false

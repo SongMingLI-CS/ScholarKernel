@@ -19,7 +19,7 @@ npm run ops:rehearse
 ## 上线前和发布顺序
 
 1. 复制 `.env.example` 到受限配置位置（权限 0600，不入版本库）。在部署者环境执行 `npm run ops:check`，只读配置，不连接外部服务。错误仅显示变量/检查名。三条连接必须指向同一个**实际**数据库，账号各异；离线检查只能比较 URL 用户和库名，不验证主机映射、授权和密码。第三方配置另见 [外部服务](external-integrations.md)。
-2. Compose 内网默认 PostgreSQL 地址为 `scholarkernel-db:5432/scholarkernel`，初始管理员为 `scholarkernel`，密码由 `POSTGRES_PASSWORD` 提供。生产使用专用表所有者的直连 `MIGRATION_DATABASE_URL`（仅迁移进程）；`DATABASE_URL` 供 Web 和协作，`WORKER_DATABASE_URL` 供 Worker 与维护。不同角色即使使用同一连接池也必须保留登录身份。Compose 的单账号回退**仅限隔离开发**。不要将完整管理配置注入非 Compose 的运行进程，应只发放其角色的 `DATABASE_URL` 及必要凭据。Redis 内网为 `REDIS_URL=redis://redis:6379`；跨主机时使用受控网络、TLS 和凭据。
+2. Compose 内网默认 PostgreSQL 地址为 `scholarkernel-db:5432/scholarkernel`，初始管理员为 `scholarkernel`，密码由 `POSTGRES_PASSWORD` 提供。生产使用专用表所有者的直连 `MIGRATION_DATABASE_URL`（仅迁移进程）；`DATABASE_URL` 供 Web 和协作，`WORKER_DATABASE_URL` 供 Worker 与维护。不同角色即使使用同一连接池也必须保留登录身份。Compose 解析时即要求三个地址，不再回退。仅在隔离开发库中使用 `npm run dev` 和 `npm run worker`，可保留单登录开发配置。不要将完整管理配置注入非 Compose 的运行进程，应只发放其角色的 `DATABASE_URL` 及必要凭据。Redis 内网为 `REDIS_URL=redis://redis:6379`；跨主机时使用受控网络、TLS 和凭据。
 3. 显式启用认证（多用户设 `AUTH_SINGLE_USER=0`），`AUTH_SECRET` 和 `ENCRYPTION_SECRET` 使用不同的高熵随机值，至少 32 字符，单用户另设 `AUTH_SESSION_SECRET`。按实际拓扑设置 `TRUSTED_PROXY_HOPS`：无代理设 0（IP 回退为 unknown，共用 IP 桶）；正数仅在验证入口覆盖伪造转发头、禁止绕过代理直连后使用，同时设 `SK_PROXY_REWRITES_FORWARDED=1` 确认。该变量本身不会配置代理。构建与运行的 `NEXT_PUBLIC_BASE_PATH` 必须相同。
 4. 按数据库预算约束 `所有实例数 × 每进程 DATABASE_POOL_MAX + 迁移/维护/管理预留 < max_connections`，分别计入 Web、Worker 和协作进程。按成本和延迟定 `AGENT_WORKER_CONCURRENCY`（1–128）与每分钟各类上限（1–10000）。不要在多副本环境开启 `AGENT_INLINE_EXECUTION=1`。验证边缘超时、SSE 和 WebSocket 转发，监控拒绝请求、队列积压和连接池等待。
 5. 先备份，再在迁移进程执行 `npm run db:migrate`。它在 deploy 前拦截常见自动生成的 HNSW 删除语句，之后通过 pg_catalog 确认 `DocumentChunk.embedding` 的单列、非部分、可用 HNSW 余弦索引。静态检查不是完整 SQL 解析器；仍须人工审查迁移，不要用 db push 替代迁移。异常时停止发布，核查 pgvector 扩展、原始迁移和索引定义，修复后执行 `npm run db:verify-vector`。
@@ -36,6 +36,12 @@ docker compose up -d --no-deps --wait worker scholarkernel-web
 ```
 
 Web 默认绑定 127.0.0.1:3001。多副本需 `SK_WEB_PORT=` 为空以分配动态端口，结合服务发现和反向代理，不可重复占用固定端口。滚动发布先等新实例 ready 再引流，旧实例摘流、排空任务并优雅关闭；Compose 自身不提供跨主机高可用。
+
+## 生产运行时保护
+
+- 裸机必须显式设 `NODE_ENV=production`，Compose 已固定设置。部署配置文件与运行配置分开，尤其不要让自动加载的 .env 带入 `DIRECT_URL`、`MIGRATION_DATABASE_URL`、`WORKER_DATABASE_URL` 或 `POSTGRES_PASSWORD`。可在无 .env 的单独运行目录启动；命令行脚本也可设置 `DOTENV_CONFIG_PATH=/dev/null` 并由进程管理器注入必需项。生产 Web 另需 `REDIS_URL`，不能内联执行任务。
+- Web、协作、Worker 和维护脚本启动时按实际数据库连接检查 current_user、session_user、RLS、生效权限及角色归属。超级用户、BYPASSRLS、表所有者、具有创建权限、成员继承、错误角色或混用登录均拒绝；Web 就绪探针再次校验。注意：数据库故障也会阻止启动，应先恢复依赖，不要临时放宽权限。预发布可设 `SK_REQUIRE_SPLIT_ROLES=1` 提前演练，生产不能关闭。
+- 限流在生产强制使用 Redis 的共享窗口。连接失败、超时或熔断期间，受限请求返回 503 和 Retry-After: 5；只有确认超额才返回 429。避免故障时靠扩容重置额度。开发默认保留进程内窗口，预发布可设 `RATE_LIMIT_REQUIRE_REDIS=1` 模拟生产。应对 Redis 故障和 503 警报，修复后核验全局上限。
 
 ## 保留清理与对象重试
 

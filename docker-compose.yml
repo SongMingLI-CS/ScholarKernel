@@ -35,7 +35,7 @@ services:
         NEXT_PUBLIC_COLLAB_URL: ${NEXT_PUBLIC_COLLAB_URL:-}
     # Owner DSN is only present in this one-shot service. No runtime API keys.
     environment:
-      DATABASE_URL: ${MIGRATION_DATABASE_URL:-${DIRECT_URL:-${DATABASE_URL:?Set DATABASE_URL}}}
+      DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL}
     depends_on:
       scholarkernel-db:
         condition: service_healthy
@@ -46,11 +46,12 @@ services:
     # env_file also contains host-only settings. Do not forward administrative
     # credentials or a different role's DSN to Web / Worker / collaboration.
     environment: &runtime
+      NODE_ENV: production
       MIGRATION_DATABASE_URL: ""
       DIRECT_URL: ""
       POSTGRES_PASSWORD: ""
       WORKER_DATABASE_URL: ""
-      DATABASE_URL: ${WORKER_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL}}
+      DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
     depends_on:
       migrate:

@@ -1,7 +1,8 @@
 import { cleanupRetention } from "../src/lib/auth/privacy"
 import { closePrisma } from "../src/lib/prisma"
+import { assertRuntimeRole } from "../src/lib/ops/runtime-role"
 
-cleanupRetention().then(pending => {
+assertRuntimeRole("maintenance").then(() => cleanupRetention()).then(pending => {
   console.info("[retention]", { pendingObjectDeletions: pending })
   if (pending) process.exitCode = 1
 }).catch(() => {

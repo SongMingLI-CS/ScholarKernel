@@ -1,9 +1,11 @@
 import "dotenv/config"
+import { assertRuntimeRole } from "@/lib/ops/runtime-role"
 import { startTelemetry, closeTelemetry } from "@/lib/telemetry.node"
 
 async function main() {
   const url = process.env.REDIS_URL?.trim()
   if (!url) throw new Error("REDIS_URL required")
+  await assertRuntimeRole("worker")
   startTelemetry()
   const { startAgentWorker, reconcileJobs } = await import("./agent-worker")
   const { startDocumentWorker, closeDocumentQueue } = await import("@/lib/document/worker")

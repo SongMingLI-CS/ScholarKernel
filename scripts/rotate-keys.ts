@@ -1,7 +1,9 @@
 import { closePrisma } from "../src/lib/prisma"
 import { rotateRuntimeKeys } from "../src/lib/ops/rotation"
+import { assertRuntimeRole } from "../src/lib/ops/runtime-role"
 
 async function run() {
+  await assertRuntimeRole("maintenance")
   const args = process.argv.slice(2)
   if (args.length > 1 || (args[0] && !["--apply", "--verify"].includes(args[0]))) {
     throw new Error("InvalidArguments")
