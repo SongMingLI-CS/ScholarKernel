@@ -53,6 +53,18 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
     vi.unstubAllEnvs()
   })
 
+  // Resolve the worker module graph against its real, separate Prisma pool.
+  async function runAsWorker(run: () => Promise<void>) {
+    vi.resetModules()
+    vi.doMock("@/lib/prisma", () => ({ prisma: worker }))
+    try {
+      await run()
+    } finally {
+      vi.doUnmock("@/lib/prisma")
+      vi.resetModules()
+    }
+  }
+
   it("creates personal workspaces, scopes account records and clears pooled state after commit or rollback", async () => {
     const { withPersonalOrganization: scoped } = await import("../tenant")
     const { creditBalance } = await import("@/lib/billing/ledger")
@@ -133,6 +145,28 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
     expect(await withOrganization(b, id, "read", tx => tx.userSetting.count())).toBe(0)
   })
 
+  it("discovers queued library metadata and persists passages under the project owner only", async () => {
+    const { withOrganization } = await import("../rbac")
+    const doc = await withOrganization(a, a, "write", async tx => {
+      const project = await tx.project.create({ data: { userId: a, name: "Library" } })
+      return tx.libraryDocument.create({ data: { projectId: project.id, userId: a, title: "Paper" } })
+    })
+    expect(await worker.$queryRaw`SELECT id, "userId" FROM sk_document_queue WHERE id = ${doc.id}`)
+      .toEqual([{ id: doc.id, userId: a }])
+    await runAsWorker(async () => {
+      const { withOrganization: work } = await import("../rbac")
+      await work(a, a, "write", async tx => {
+        expect(await tx.project.count()).toBe(1)
+        await tx.libraryDocument.update({ where: { id: doc.id }, data: { status: "ready" } })
+        await tx.documentChunk.create({ data: { documentId: doc.id, ordinal: 0, text: "Passage" } })
+      })
+    })
+    expect(await withOrganization(a, a, "read", tx => tx.documentChunk.count())).toBe(1)
+    expect(await withOrganization(b, b, "read", tx => tx.documentChunk.count())).toBe(0)
+    expect(await worker.documentChunk.count()).toBe(0)
+    await withOrganization(a, a, "write", tx => tx.project.delete({ where: { id: doc.projectId } }))
+  })
+
   it("submits and replays as web, discovers and completes as worker with no unscoped job data", async () => {
     const { withPersonalOrganization: scoped } = await import("../tenant")
     const store = await import("@/lib/agent-job-store")
@@ -143,20 +177,12 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
     }, randomUUID())
     expect(await worker.agentJob.count()).toBe(0)
     expect(await worker.$queryRaw`SELECT id FROM sk_agent_queue WHERE id = ${job.id}`).toEqual([{ id: job.id }])
-    // Switch only the database connection for the worker's module graph.
-    vi.resetModules()
-    vi.doMock("@/lib/prisma", () => ({ prisma: worker }))
-    try {
+    await runAsWorker(async () => {
       const background = await import("@/lib/agent-job-store")
-      const { withOrganization } = await import("../rbac")
-      expect(await withOrganization(a, a, "write", tx => tx.project.count())).toBe(0)
       expect(await background.claimAgentJob(job.id)).toMatchObject({ status: "running" })
       const done = await background.finishAgentJob(job.id, { final: "done", nodes: [], sources: [] }, 1)
       expect(done?.type).toBe("done")
-    } finally {
-      vi.doUnmock("@/lib/prisma")
-      vi.resetModules()
-    }
+    })
     expect(await store.readJobEvents(job.id, 0, a)).toMatchObject([{ type: "done" }])
     expect(await store.getStreamJobStatus(job.id, b)).toBeNull()
     expect(await worker.agentJobEvent.count()).toBe(0)
