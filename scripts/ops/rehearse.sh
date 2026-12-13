@@ -85,6 +85,21 @@ dc --profile maintenance run --no-deps --rm maintenance
 # The only database attached here is this fresh isolated fixture.
 dc --profile maintenance run --no-deps --rm maintenance node --import tsx scripts/cleanup-retention.ts --apply
 dc up --no-deps --wait --wait-timeout 200 -d --scale worker=2 --scale scholarkernel-web=2 worker scholarkernel-web
+# Use the immutable Docker image ID, not a re-tagged name, for every active replica.
+check_images() {
+  local service key expected id
+  local -a running
+  for service in worker scholarkernel-web; do
+    key=${service#scholarkernel-}
+    expected=$(node -p 'require(process.argv[1])[process.argv[2]]' "$tmp/images.json" "$key")
+    mapfile -t running < <(dc ps -q --status running "$service")
+    [[ "${#running[@]}" -eq 2 ]]
+    for id in "${running[@]}"; do
+      [[ "$(engine inspect --format '{{.Image}}' "$id")" == "$expected" ]]
+    done
+  done
+}
+check_images
 db pg_dump -U scholarkernel -Fc -d scholarkernel > "$tmp/rehearsal.dump"
 db createdb -U scholarkernel sk_restore
 db pg_restore -U scholarkernel -d sk_restore --exit-on-error < "$tmp/rehearsal.dump"
@@ -130,8 +145,37 @@ engine stop --time 30 "${workers[1]}" >/dev/null
 consumers unavailable
 engine start "${workers[@]}" >/dev/null
 consumers ready
-[[ "$(dc ps -q --status running worker | wc -l)" -eq 2 ]]
+check_images
 dc down --volumes --remove-orphans --timeout 20
 started=0
-node scripts/ops/record-rehearsal.mjs "$tmp/plan.json" "$tmp/images.json" "$report"
+node --input-type=module - "$tmp/plan.json" "$tmp/images.json" "$report" <<'END_JS'
+import { readFileSync, writeFileSync } from "node:fs"
+import { isAbsolute } from "node:path"
+import { DRILL_CHECKS, releasePlan, verifyDrill } from "./scripts/ops/release-core.mjs"
+
+// Called only at the end of the isolated Docker drill, after successful teardown.
+// A local file is not a signature; promotion also requires trusted CI provenance.
+try {
+  const [planPath, imagesPath, output] = process.argv.slice(2)
+  const plan = releasePlan()
+  const before = JSON.parse(readFileSync(planPath, "utf8"))
+  if (before.releaseId !== plan.releaseId || before.revision !== plan.revision) throw new Error()
+  const images = JSON.parse(readFileSync(imagesPath, "utf8"))
+  const report = {
+    schema: "scholarkernel.rehearsal/v1", status: "passed", revision: plan.revision,
+    releaseId: plan.releaseId, completedAt: new Date().toISOString(),
+    checks: Object.fromEntries(DRILL_CHECKS.map(key => [key, true])),
+    images: { web: images.web, worker: images.worker, migrate: images.migrate },
+  }
+  verifyDrill(plan, report)
+  if (output) {
+    if (!isAbsolute(output)) throw new Error()
+    writeFileSync(output, JSON.stringify(report) + "\n", { flag: "wx", mode: 0o600 })
+  }
+  console.log(JSON.stringify(report))
+} catch {
+  console.error("Cannot finalize rehearsal: check source revision, image IDs and the fresh absolute report path.")
+  process.exitCode = 1
+}
+END_JS
 echo 'PASS: 2 Web / 2 Worker, loopback readiness, Web restart, consumer outage/recovery and restore to sibling database.'
