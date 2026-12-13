@@ -1,3 +1,4 @@
+import { recordOperation } from "@/lib/ops/observability"
 import { context, propagation } from "@opentelemetry/api"
 import { Queue, UnrecoverableError, Worker } from "bullmq"
 import { Prisma } from "../../../generated/prisma/client"
@@ -29,6 +30,7 @@ export async function enqueueDocuments(docs: Task[], url = process.env.REDIS_URL
     queue.on("error", () => console.warn("[library] delivery interrupted"))
     state.scholarDocumentQueue = queue
   }
+  const started = performance.now()
   const carrier: Record<string, string> = {}
   propagation.inject(context.active(), carrier)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -41,8 +43,10 @@ export async function enqueueDocuments(docs: Task[], url = process.env.REDIS_URL
       state.scholarDocumentQueue.addBulk(jobs),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("QueueTimeout")), 3000) }),
     ])
+    recordOperation("document.dispatch", started, "ok")
   } catch {
     // The durable queued rows are reconciled by each worker during Redis recovery.
+    recordOperation("document.dispatch", started, "deferred")
     console.warn("[library] dispatch deferred to queue reconciliation")
   } finally {
     clearTimeout(timer)
@@ -81,7 +85,7 @@ export function startDocumentWorker(redisUrl: string) {
     const { id, userId, ingestGeneration = 0 } = job.data
     const parent = propagation.extract(context.active(), job.data)
     return context.with(parent, () => traced("document.ingest", {
-      "document.id": id, "document.generation": ingestGeneration,
+      "document.generation": ingestGeneration,
     }, async span => {
       const outcome = await ingestDocument({ id, userId, ingestGeneration }).catch(() => {
         // Never copy a Prisma error, parser body, or upstream credential to Redis.

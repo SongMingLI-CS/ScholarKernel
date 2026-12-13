@@ -14,7 +14,6 @@ export function startAgentWorker(url: string) {
     const parent = propagation.extract(context.active(), { traceparent: data.traceparent })
     return context.with(parent, () => traced("agent.queue.process", {
       "messaging.operation.name": name,
-      "agent.job.id": data.id,
       "agent.attempt": data.executionAttempt,
     }, () => executeAgentJob(data.id, data.executionAttempt, data.eventSequence, data.workerGeneration)))
   }, {
@@ -22,7 +21,7 @@ export function startAgentWorker(url: string) {
     concurrency: Number.isSafeInteger(concurrency) && concurrency > 0 && concurrency <= 128 ? concurrency : 4,
   })
   worker.on("error", () => console.error("[agent worker] queue connection failed"))
-  worker.on("failed", job => console.error("[agent worker] delivery failed", job?.id))
+  worker.on("failed", () => console.error("[agent worker] delivery failed"))
   return worker
 }
 

@@ -1,9 +1,10 @@
+import { telemetryConfig } from "./ops/telemetry-config"
 import { withAppPath } from "./app-path"
 import { authMode } from "./auth/config"
 import { modelRoutes } from "./llm/route-config"
 
 export const integrations = [
-  "github", "google", "oidc", "stripe", "s3", "kms", "layout", "embedding", "rerank", "scholarly", "models", "otlp",
+  "github", "google", "oidc", "stripe", "s3", "kms", "layout", "embedding", "rerank", "scholarly", "models", "otlp", "metrics",
 ] as const
 export type Integration = typeof integrations[number]
 type Env = Record<string, string | undefined>
@@ -31,12 +32,11 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
     return reject
   }
 
-  function endpoint(name: string, reject: (reason: string) => void, loopback = false) {
+  function endpoint(name: string, reject: (reason: string) => void) {
     if (!value(name)) return
     try {
       const u = new URL(value(name))
-      const local = loopback && u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)
-      if ((u.protocol === "https:" || local) && !u.username && !u.password && !u.hash) return u
+      if (u.protocol === "https:" && !u.username && !u.password && !u.hash) return u
     } catch { /* report only the variable name */ }
     reject("invalid-url:" + name)
   }
@@ -100,9 +100,15 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
     ["rerank", "RERANK_API_URL", "RERANK_API_KEY", "RERANK_TIMEOUT_MS"],
   ] as const
   for (const [service, url, secret, timeout] of optionalHttp) {
+    const project = value("PROJECT_RERANK_PROVIDER") || "lexical"
     const cohereOnly = service === "rerank" && !!value("COHERE_API_KEY") && !any(url, secret)
     const reject = check(service, cohereOnly || any(url, secret), cohereOnly ? [] : [url], "fallback")
     endpoint(url, reject)
+    if (service === "rerank") {
+      if (!["lexical", "bge-http", "cohere"].includes(project)) reject("invalid:PROJECT_RERANK_PROVIDER")
+      if (project === "cohere" && !value("COHERE_API_KEY")) reject("missing:COHERE_API_KEY")
+      if (project === "bge-http" && !value(url)) reject("missing:" + url)
+    }
     if (timeout && value(timeout) && (!/^[1-9]\d*$/.test(value(timeout)) || Number(value(timeout)) > 2147483647)) {
       reject("invalid-timeout:" + timeout)
     }
@@ -136,11 +142,10 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
     } catch { models("invalid:LLM_MODEL_ROUTES") }
   }
 
-  const urls = ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"]
-  const sdkEnabled = value("OTEL_SDK_DISABLED").toLowerCase() !== "true"
-  const telemetry = check("otlp", sdkEnabled && any(...urls), [])
-  if (!any(...urls) && any("OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS")) telemetry("missing:OTLP-endpoint")
-  for (const url of urls) endpoint(url, telemetry, true)
+  const telemetry = telemetryConfig(env)
+  const otlp = check("otlp", Boolean(telemetry.traces), [])
+  const metrics = check("metrics", Boolean(telemetry.metrics), [], "disabled")
+  for (const { signal, issue } of telemetry.issues) (signal === "metrics" ? metrics : otlp)(issue)
 
   return { ok: Object.values(services).every(item => item.status !== "invalid"), liveChecks: false, services }
 }

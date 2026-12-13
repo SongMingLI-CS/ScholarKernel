@@ -7,7 +7,7 @@ async function main() {
   const url = process.env.REDIS_URL?.trim()
   if (!url) throw new Error("REDIS_URL required")
   await assertRuntimeRole("worker")
-  startTelemetry()
+  startTelemetry("worker")
   const { startAgentWorker, reconcileJobs } = await import("./agent-worker")
   const { startDocumentWorker, closeDocumentQueue } = await import("@/lib/document/worker")
   const { closeAgentQueue } = await import("@/lib/agent-queue")

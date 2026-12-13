@@ -1,3 +1,4 @@
+import { traced } from "@/lib/trace"
 import { enforceRateLimit } from "@/lib/rate-limit"
 import { after } from "next/server"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
@@ -13,6 +14,10 @@ export const runtime = "nodejs"
 export const maxDuration = 600
 
 export async function POST(req: Request) {
+  return traced("web.agent.submit", {}, () => handle(req))
+}
+
+async function handle(req: Request) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return jsonError("Unauthorized", 401)
   const limited = await enforceRateLimit(req, "agent", { userId })

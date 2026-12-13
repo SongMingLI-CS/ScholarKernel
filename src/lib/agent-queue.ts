@@ -1,3 +1,4 @@
+import { recordOperation } from "@/lib/ops/observability"
 import { Queue } from "bullmq"
 import { context, propagation } from "@opentelemetry/api"
 import { isHostedMode } from "@/lib/deployment-mode"
@@ -39,6 +40,7 @@ export async function dispatchAgentJob({ id, executionAttempt, eventSequence, wo
     await executeAgentJob(id, executionAttempt, eventSequence, workerGeneration)
     return
   }
+  const started = performance.now()
   const carrier: Record<string, string> = {}
   propagation.inject(context.active(), carrier)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -49,9 +51,11 @@ export async function dispatchAgentJob({ id, executionAttempt, eventSequence, wo
       }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("QueueTimeout")), 3000) }),
     ])
+    recordOperation("agent.dispatch", started, "ok")
   } catch {
     // The PostgreSQL pending row remains the source of truth. Every worker reconciles missed deliveries.
-    console.warn("[agent queue] dispatch deferred to reconciliation", id)
+    recordOperation("agent.dispatch", started, "deferred")
+    console.warn("[agent queue] dispatch deferred to reconciliation")
   } finally {
     clearTimeout(timer)
   }

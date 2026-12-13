@@ -1,3 +1,4 @@
+import { traced } from "@/lib/trace"
 import Redis from "ioredis"
 import { assertRuntimeRole, enforceRuntimeRoles } from "@/lib/ops/runtime-role"
 import { prisma } from "@/lib/prisma"
@@ -5,6 +6,10 @@ import { prisma } from "@/lib/prisma"
 export const runtime = "nodejs"
 
 export async function GET() {
+  return traced("web.ready", {}, () => handle())
+}
+
+async function handle() {
   if (process.env.SK_DRAINING) return new Response(null, { status: 503 })
   let redis: Redis | undefined
   let timer: ReturnType<typeof setTimeout> | undefined

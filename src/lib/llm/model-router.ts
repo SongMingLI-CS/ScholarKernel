@@ -2,6 +2,7 @@ import { wrapLanguageModel } from "ai"
 import { modelRoutes } from "./route-config"
 import { buildGenModelForActiveProvider, type GenModel } from "@/lib/agent/llm-utils"
 import type { AgentExecutorDeps } from "@/lib/agent/executor-types"
+import { providerLabel } from "@/lib/ops/observability"
 import { traced } from "@/lib/trace"
 
 type Target = { providerId: string; model: string }
@@ -26,12 +27,12 @@ export class ModelRouter {
       const recent = () => (this.failures.get(key) || []).filter(t => t > this.now() - 60000)
       if (recent().length >= 3) continue
       try {
-        return await traced("llm.request", { provider: key, model: target.model }, () => invoke(target))
+        return await traced("llm.request", { provider: providerLabel(key) }, () => invoke(target))
       } catch (error) {
         const status = Number((error as { statusCode?: number })?.statusCode)
         if (status !== 429 && !(status >= 500 && status < 600)) throw error
         this.failures.set(key, [...recent(), this.now()].slice(-3))
-        console.warn("[model router] provider failed", key, status)
+        console.warn("[model router] provider failed", providerLabel(key), status)
         last = error
       }
     }

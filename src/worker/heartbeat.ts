@@ -1,3 +1,4 @@
+import { recordHeartbeat } from "@/lib/ops/observability"
 import type { Worker } from "bullmq"
 import type { PrismaClient } from "../../generated/prisma/client"
 import { assertRuntimeRole } from "@/lib/ops/runtime-role"
@@ -44,6 +45,7 @@ export function startWorkerHeartbeat(url: string, db: Database, agents: Consumer
       if (performance.now() - start >= BEAT_INTERVAL || clients.some(client => client?.status !== "ready") ||
           [agents, documents].some(worker => !worker.isRunning() || worker.isPaused())) throw new Error()
       await publishWorkerHealth(url, identity, ages)
+      recordHeartbeat(ages)
       warning = false
     } catch {
       if (!warning) console.warn("[worker] consumer heartbeat unavailable")
