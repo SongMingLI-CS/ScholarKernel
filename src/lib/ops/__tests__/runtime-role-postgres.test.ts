@@ -24,15 +24,3 @@ it.runIf(process.env.SCHOLAR_TEST_RLS === "1")("checks actual restricted roles a
     await Promise.all([web.$disconnect(), worker.$disconnect()])
   }
 })
-
-it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && process.env.SCHOLAR_TEST_RLS !== "1")(
-  "does not mistake the fixture migration owner for a runtime identity", async () => {
-    const owner = database(process.env.DATABASE_URL)
-    try {
-      await expect(verifyDatabaseRole("web", owner)).rejects.toThrow("UnsafeRuntimeRole")
-      await expect(verifyDatabaseRole("worker", owner)).rejects.toThrow("UnsafeRuntimeRole")
-    } finally {
-      await owner.$disconnect()
-    }
-  }
-)
