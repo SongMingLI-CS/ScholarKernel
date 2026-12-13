@@ -10,7 +10,13 @@ export async function DELETE(req: Request) {
   if (req.headers.get("x-confirm-erasure") !== "delete") return jsonError("Confirmation required", 400)
   try {
     const pending = await eraseAccount(userId, req)
-    await signOut({ redirect: false })
+    try {
+      await signOut({ redirect: false })
+    } catch {
+      // Sessions were already removed in the committed account transaction.
+      console.warn("[privacy] Account erased; local sign-out could not be completed")
+      return jsonOk({ cleanupPending: pending > 0, signOutPending: true }, { status: 202 })
+    }
     return pending ? jsonOk({ cleanupPending: true }, { status: 202 }) : new Response(null, { status: 204 })
   } catch (error) {
     if (error instanceof Error && error.message === "AccountInUse") {

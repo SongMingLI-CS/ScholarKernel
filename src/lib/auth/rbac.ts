@@ -17,7 +17,7 @@ export function can(role: OrganizationRole, permission: Permission) {
 export async function withOrganization<T>(
   userId: string, organizationId: string, permission: Permission,
   operation: (tx: Prisma.TransactionClient, role: OrganizationRole) => Promise<T>,
-  options?: { timeout: number },
+  options?: { timeout: number; isolationLevel?: Prisma.TransactionIsolationLevel },
 ): Promise<T> {
   return prisma.$transaction(async tx => {
     // RLS also protects memberships. Establish the candidate scope for the

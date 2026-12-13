@@ -33,6 +33,7 @@ GRANT SELECT ON "DocumentChunk" TO :"app_role";
 -- Both runtimes need the policies, job mutations, append-only events and accounting.
 GRANT EXECUTE ON FUNCTION sk_can_edit_document(text, text) TO :"app_role", :"worker_role";
 GRANT EXECUTE ON FUNCTION sk_document_editors(text, text[]) TO :"app_role";
+GRANT EXECUTE ON FUNCTION sk_lock_retention_policy(text) TO :"worker_role";
 GRANT SELECT, UPDATE ON "AgentJob" TO :"app_role", :"worker_role";
 GRANT SELECT, INSERT, UPDATE ON "AgentJobStep", "HumanIntervention", "UserBilling"
   TO :"app_role", :"worker_role";

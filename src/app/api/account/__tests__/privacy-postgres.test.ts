@@ -27,7 +27,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("keeps another user's data and
       create:{title:"manuscript",userId:actor,objectKey:key,status:"ready"},
     }}})
     await prisma.organization.update({where:{id:actor},data:{retentionDays:10}})
-    await cleanupRetention()
+    await cleanupRetention("apply")
     const req = new Request("https://example.test/api/account?userId=" + peer)
     const exported = await GET(req)
     const json = await exported.text()
