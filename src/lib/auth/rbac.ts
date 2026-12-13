@@ -17,6 +17,7 @@ export function can(role: OrganizationRole, permission: Permission) {
 export async function withOrganization<T>(
   userId: string, organizationId: string, permission: Permission,
   operation: (tx: Prisma.TransactionClient, role: OrganizationRole) => Promise<T>,
+  options?: { timeout: number },
 ): Promise<T> {
   return prisma.$transaction(async tx => {
     // RLS also protects memberships. Establish the candidate scope for the
@@ -31,7 +32,7 @@ export async function withOrganization<T>(
     `
     if (!membership || !can(membership.role, permission)) throw new Error("Forbidden")
     return operation(tx, membership.role)
-  })
+  }, options)
 }
 
 export async function assertProviderAllowed(organizationId: string, providerId: string) {

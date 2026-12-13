@@ -14,19 +14,43 @@ export async function POST(req: Request) {
   const body = await parseJsonBody<{ id?: string; projectId?: string; bibliography?: string }>(req)
   if (!body) return jsonError("Invalid request", 400)
   if (!process.env.REDIS_URL) return jsonError("Worker unavailable", 503)
-  let documents: { id: string; userId: string }[]
+  let documents: { id: string; userId: string; ingestGeneration: number }[]
   if (typeof body.id === "string" && body.id) {
     const id = body.id
-    const doc = await withOrganization(userId, userId, "read", tx => tx.libraryDocument.findFirst({ where: { id, userId } }))
-    if (!doc?.objectKey || !doc.mimeType || !doc.size) return jsonError("Not found", 404)
-    if (doc.status === "ready") return jsonOk({ ids: [id], status: "ready" })
-    try {
-      if (!await objectStore().matches(doc.objectKey, doc.mimeType, doc.size)) return jsonError("Invalid upload", 400)
-    } catch { return jsonError("Upload not available", 409) }
-    await withOrganization(userId, userId, "write", tx => tx.libraryDocument.updateMany({
-      where: { id, userId, status: { in: ["uploading", "failed"] } }, data: { status: "queued" },
+    const doc = await withOrganization(userId, userId, "read", tx => tx.libraryDocument.findFirst({
+      where: { id, userId }, select: {
+        status: true, ingestGeneration: true, objectKey: true, mimeType: true, size: true, sourceKey: true,
+      },
     }))
-    documents = [{ id, userId }]
+    if (!doc) return jsonError("Not found", 404)
+    if (doc.status === "ready") return jsonOk({ ids: [id], status: "ready" })
+    if (doc.status === "processing") return jsonOk({ ids: [id], status: "processing" }, { status: 202 })
+    if (doc.objectKey && doc.mimeType && doc.size) {
+      try {
+        if (!await objectStore().matches(doc.objectKey, doc.mimeType, doc.size)) return jsonError("Invalid upload", 400)
+      } catch { return jsonError("Upload not available", 409) }
+    } else if (!doc.sourceKey || doc.objectKey) {
+      return jsonError("Not found", 404)
+    }
+    // Two manual retries may race. Only one reopens the failed generation;
+    // preserve its checkpoints, while clearing the bounded failure budget.
+    const current = await withOrganization(userId, userId, "write", async tx => {
+      if (doc.status === "uploading" || doc.status === "failed") {
+        await tx.libraryDocument.updateMany({
+          where: { id, userId, status: doc.status, ingestGeneration: doc.ingestGeneration },
+          data: {
+            status: "queued", ingestFailures: 0, ingestError: null, ingestLeaseUntil: null, ingestRetryAt: null,
+            ...(doc.status === "failed" ? { ingestGeneration: { increment: 1 } } : {}),
+          },
+        })
+      }
+      return tx.libraryDocument.findFirst({
+        where: { id, userId }, select: { id: true, userId: true, status: true, ingestGeneration: true },
+      })
+    })
+    if (!current) return jsonError("Not found", 404)
+    if (current.status !== "queued") return jsonOk({ ids: [id], status: current.status })
+    documents = [current]
   } else {
     const { projectId, bibliography } = body
     if (typeof projectId !== "string" || typeof bibliography !== "string") return jsonError("Invalid request", 400)
@@ -37,7 +61,7 @@ export async function POST(req: Request) {
       if (!await tx.project.findFirst({ where: { id: projectId, userId } })) return null
       return tx.libraryDocument.createManyAndReturn({
         data: entries.map(entry => ({ ...entry, userId, projectId })), skipDuplicates: true,
-        select: { id: true, userId: true },
+        select: { id: true, userId: true, ingestGeneration: true },
       })
     })
     if (!added) return jsonError("Project not found", 404)
