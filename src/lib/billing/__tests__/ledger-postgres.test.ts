@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
 
 const fixture = vi.hoisted(() => ({ userId: "", after: vi.fn() }))
+vi.mock("@/lib/agent-queue", () => ({ canDispatchAgentJobs: () => true, dispatchAgentJob: vi.fn() }))
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: fixture.userId } }) }))
 vi.mock("next/server", async original => ({ ...await original<typeof import("next/server")>(), after: fixture.after }))
 

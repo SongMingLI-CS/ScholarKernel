@@ -1,7 +1,8 @@
+import { enforceRateLimit } from "@/lib/rate-limit"
 import { after } from "next/server"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { AgentJobRequestError, submitAgentJob } from "@/lib/agent-job-store"
-import { executeAgentJob } from "@/lib/agent-job-runner"
+import { canDispatchAgentJobs, dispatchAgentJob } from "@/lib/agent-queue"
 import { parseJobSubmission } from "@/lib/agent-job-input"
 import { jsonError, jsonOk, readBoundedTextDetailed, resolveMaxJsonBodyBytes } from "@/lib/api-utils"
 import { appPath } from "@/lib/app-path"
@@ -14,6 +15,8 @@ export const maxDuration = 600
 export async function POST(req: Request) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return jsonError("Unauthorized", 401)
+  const limited = await enforceRateLimit(req, "agent", { userId })
+  if (limited) return limited
 
   const key = req.headers.get("Idempotency-Key")
   if (key !== null && !/^[\x21-\x7e]{1,128}$/.test(key)) return jsonError("Invalid Idempotency-Key", 400)
@@ -22,9 +25,12 @@ export async function POST(req: Request) {
   const input = parseJobSubmission(read.text)
   if (!input) return jsonError("Invalid agent job configuration", 400)
 
+  if (!canDispatchAgentJobs()) return jsonError("Agent worker queue is not configured", 503)
   try {
     const job = await submitAgentJob(userId, input, key)
-    if (job.status === "pending") after(() => executeAgentJob(job.id))
+    if (job.status === "pending") after(() => dispatchAgentJob({
+      id: job.id, executionAttempt: job.executionAttempt, eventSequence: job.eventSequence,
+    }, "run_job"))
     const response: JobAccepted = { jobId: job.id, status: job.status, streamUrl: appPath(`/api/agent/jobs/${job.id}/stream`) }
     return jsonOk(response, { status: 202, headers: { "Cache-Control": "no-store" } })
   } catch (error) {

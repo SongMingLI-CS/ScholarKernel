@@ -37,6 +37,8 @@ export class RedisStreamsEventBus implements JobEventBus {
     this.redis.on("error", () => this.reportFailure())
   }
 
+  close() { this.redis.disconnect() }
+
   private reportFailure() {
     if (this.retryAt <= Date.now()) {
       console.warn("[agent job events] Redis unavailable, reading committed events from PostgreSQL")
@@ -85,4 +87,9 @@ export function jobEventBus() {
   return state.scholarJobBus ??= process.env.REDIS_URL
     ? new RedisStreamsEventBus(process.env.REDIS_URL)
     : new InMemoryEventBus()
+}
+
+export function closeJobEventBus() {
+  if (state.scholarJobBus instanceof RedisStreamsEventBus) state.scholarJobBus.close()
+  delete state.scholarJobBus
 }

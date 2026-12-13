@@ -1,7 +1,7 @@
-import { isHostedMode } from "@/lib/deployment-mode"
+import { enforceRateLimit } from "@/lib/rate-limit"
+import { inlineAgentEnabled } from "@/lib/agent-queue"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { persistAgentJobError } from "@/lib/agent-jobs"
-import { runAgentOnServer } from "@/lib/agent-server-run"
 import { assertQuotaAvailable, jsonQuotaExceeded, QuotaExceededError } from "@/lib/billing/quota-gate"
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import type { ActiveProviderConfig, ChatHistoryEntry } from "@/lib/agent/planner"
@@ -27,7 +27,9 @@ function isValidProvider(p: unknown): p is ActiveProviderConfig {
 export async function POST(req: Request) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return jsonError("Unauthorized", 401)
-  if (isHostedMode()) return jsonError("Use /api/agent/jobs", 410)
+  const limited = await enforceRateLimit(req, "agent", { userId })
+  if (limited) return limited
+  if (!inlineAgentEnabled()) return jsonError("Use /api/agent/jobs", 410)
 
   const body = await parseJsonBody<AgentRunBody>(req)
   if (typeof body?.userInput !== "string" || !body.userInput.trim() || !isValidProvider(body.provider)) {
@@ -53,6 +55,7 @@ export async function POST(req: Request) {
   }
 
   try {
+    const { runAgentOnServer } = await import("@/lib/agent-server-run")
     const result = await runAgentOnServer({
       userId,
       userInput: body.userInput.trim(),

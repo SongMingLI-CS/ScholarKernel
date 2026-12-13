@@ -1,3 +1,7 @@
+import { createModelPolicy, restrictModelKeys } from "@/lib/llm/model-router"
+import { searchScholarlySources } from "@/lib/tools/scholarly-sources"
+import { traced } from "@/lib/trace"
+import { calculateTokenCostMicroUsd } from "@/lib/billing/token-pricing"
 import { createFileTool } from "@/lib/tools/file-tool"
 import { safeReadTextFile } from "@/lib/tools/file-reader-server"
 import { AgentExecutor } from "@/lib/agent-executor"
@@ -9,6 +13,9 @@ import { createTokenUsageRecorder } from "@/lib/billing/token-audit"
 
 export type AgentRunInput = {
   userId?: string
+  projectId?: string
+  organizationId?: string
+  allowedProviders?: string[]
   userInput: string
   activeProvider: ActiveProviderConfig
   jobId?: string
@@ -46,17 +53,28 @@ export async function runAgentOnServer(
   hooks?: AgentExecutorHooks
 ) {
   const envKeys = runtimeKeysFromEnv()
-  const runtimeKeys = mergeRuntimeKeysForServer(input.runtimeKeys, envKeys)
+  const runtimeKeys = restrictModelKeys(mergeRuntimeKeysForServer(input.runtimeKeys, envKeys), input.allowedProviders ?? [])
   const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId, input.executionAttempt) : null
 
+  const projectSources = input.userId && input.projectId
+    ? await (await import("@/lib/retrieval/hybrid-search")).hybridSearch({
+        userId: input.userId, projectId: input.projectId, query: input.userInput, limit: 60,
+      }) : undefined
   const executor = new AgentExecutor(
     {
       localFileTool: createFileTool(input.allowLocalFileAccess === false ? undefined : safeReadTextFile),
+      projectSources,
+      scholarlySearch: process.env.SCHOLARLY_SEARCH === "0" ? undefined : searchScholarlySources,
+      routeModel: createModelPolicy(runtimeKeys, input.signal, input.organizationId ?? input.userId),
       userId: input.userId,
       activeProvider: input.activeProvider,
       jobId: input.jobId,
       recordTokenUsage: billingRecorder
-        ? (payload) => billingRecorder.record(payload)
+        ? payload => traced("llm.usage", {
+            model: payload.modelUsed, inputTokens: payload.inputTokens, outputTokens: payload.outputTokens,
+            ttftMs: payload.ttftMs ?? undefined,
+            costMicroUsd: calculateTokenCostMicroUsd(payload.modelUsed, payload.inputTokens, payload.outputTokens).toString(),
+          }, async () => billingRecorder.record(payload))
         : undefined,
       interventionSessionId: input.interventionSessionId ?? input.jobId,
       checkpoint: input.checkpoint,

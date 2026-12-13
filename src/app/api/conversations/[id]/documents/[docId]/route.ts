@@ -24,15 +24,14 @@ async function findOwnedDocument(req: Request, conversationId: string, docId: st
 
 export async function PATCH(req: Request, ctx: RouteCtx) {
   const { id: conversationId, docId } = await ctx.params
-  const body = await parseJsonBody<PatchDocumentBody>(req)
-
-  if (!body || (body.title === undefined && body.content === undefined)) {
-    return jsonError("Invalid patch body", 400)
-  }
-
   try {
     const { userId, document: existing } = await findOwnedDocument(req, conversationId, docId)
     if (!userId) return jsonError("Unauthorized", 401)
+    const body = await parseJsonBody<PatchDocumentBody>(req)
+
+    if (!body || (body.title === undefined && body.content === undefined)) {
+      return jsonError("Invalid patch body", 400)
+    }
     if (!existing) return jsonError("Document not found", 404)
 
     const nextVersion =

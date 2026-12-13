@@ -119,7 +119,8 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
           },
         }
       : n
-  const model = buildGenModelForCloudInference(active, runtimeKeys, inferNode)
+  const base = buildGenModelForCloudInference(active, runtimeKeys, inferNode)
+  const model = deps.routeModel?.("reasoning", base) ?? base
 
   hooks.onNodeLog?.(n.id, "开始流式推理：streamText(...)")
   hooks.onStreamFlush?.({ nodeId: n.id, reason: "pre-reasoning-stream" })
@@ -208,7 +209,7 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
     },
     deps.signal,
     {
-      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, normalizedModel, usage, ttftMs),
+      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, typeof model !== "string" && model?.modelId || normalizedModel, usage, ttftMs),
     }
   )
 

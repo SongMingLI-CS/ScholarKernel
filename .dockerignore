@@ -1,9 +1,9 @@
 node_modules
 .next
 .git
-.env
-.env.local
-.env*.local
+.env*
+generated/prisma
+evals/reports
 coverage
 playwright-report
 test-results

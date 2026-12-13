@@ -6,6 +6,8 @@ export default defineConfig({
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     globals: false,
+    // Integration files share a PostgreSQL instance. Bound concurrent connection pools.
+    ...(process.env.SCHOLAR_TEST_JOB_DB === "1" ? { maxWorkers: 4, minWorkers: 1 } : {}),
     clearMocks: true,
     restoreMocks: true,
   },

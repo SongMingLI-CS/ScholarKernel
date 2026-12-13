@@ -20,6 +20,7 @@ const jobSchema = z.object({
   }).optional(),
   planRetryMessage: z.string().max(8000).optional(),
   localOnly: z.literal(false).optional(),
+  projectId: id.optional(),
   conversationId: id.optional(),
   assistantMessageId: id.optional(),
   userMessageId: id.optional(),

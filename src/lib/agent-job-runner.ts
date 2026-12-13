@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma"
-import { decryptFromStorage } from "@/lib/crypto-server"
+import { decryptRuntimeSecret } from "@/lib/crypto-server"
 import { runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
 import { runAgentOnServer } from "@/lib/agent-server-run"
 import { isHostedMode } from "@/lib/deployment-mode"
@@ -12,21 +12,16 @@ import type { JobEventPayloads, JobSubmission } from "@/lib/agent-job-protocol"
 import { createDeltaBuffer, createJobMonitor } from "@/lib/agent-job-progress"
 import { normalizeWorkflowNodes } from "@/lib/agent/workflow-node-guard"
 import { sanitizeAgentErrorText } from "@/lib/agent-job-errors"
-import { JobCheckpointWriteError } from "@/lib/agent/job-step-checkpoint"
+import { assertProviderAllowed } from "@/lib/auth/rbac"
+import { suspendForApproval } from "@/lib/agent-intervention"
+import { JobAwaitingApproval, JobCheckpointWriteError } from "@/lib/agent/job-step-checkpoint"
 import type { AgentJob } from "../../generated/prisma/client"
-
-const state = globalThis as typeof globalThis & { scholarJobControllers?: Map<string, AbortController> }
-const controllers = state.scholarJobControllers ??= new Map()
-
-export function abortExecutingJob(id: string) {
-  controllers.get(id)?.abort()
-}
 
 async function storedRuntimeKeys(userId: string): Promise<AgentExecutorDeps["runtimeKeys"]> {
   if (isHostedMode()) return undefined
   const setting = await prisma.userSetting.findUnique({ where: { userId }, select: { runtimeKeys: true } })
   if (!setting?.runtimeKeys) return undefined
-  const decoded: unknown = JSON.parse(decryptFromStorage(setting.runtimeKeys))
+  const decoded: unknown = JSON.parse(await decryptRuntimeSecret(setting.runtimeKeys))
   if (!decoded || typeof decoded !== "object") throw new Error("StoredRuntimeKeysUnreadable")
   const record = decoded as Record<string, unknown>
   const allowed = runtimeKeysFromEnv()
@@ -37,8 +32,7 @@ async function storedRuntimeKeys(userId: string): Promise<AgentExecutorDeps["run
 
 type ProgressEvent = Exclude<keyof JobEventPayloads, "done" | "error" | "heartbeat">
 
-export async function executeAgentJob(id: string, requestedAttempt?: number) {
-  let controller: AbortController | undefined
+export async function executeAgentJob(id: string, requestedAttempt?: number, eventSequence?: number) {
   let stopMonitor: (() => void) | undefined
   let flushDeltas: (() => void) | undefined
   let job: AgentJob | null = null
@@ -46,16 +40,19 @@ export async function executeAgentJob(id: string, requestedAttempt?: number) {
   const bus = jobEventBus()
 
   try {
-    job = await claimAgentJob(id, requestedAttempt)
+    job = await claimAgentJob(id, requestedAttempt, eventSequence)
     if (!job?.userId || job.status !== "running") return
     const attempt = job.executionAttempt
     const run = job.runConfig as Omit<JobSubmission, "userInput" | "provider">
     const provider = job.provider as JobSubmission["provider"]
+    const organizationId = job.organizationId ?? job.userId
+    const allowedProviders = await assertProviderAllowed(organizationId, provider.providerId)
     const hosted = isHostedMode()
     const upstream = provider.providerId === "ollama" ? process.env.AGENT_OLLAMA_BASE_URL : undefined
     if (hosted && provider.providerId === "ollama" && !upstream) throw new Error("ServerOllamaNotConfigured")
     const runtimeKeys = await storedRuntimeKeys(job.userId)
-    const secrets = [...new Set([...Object.values(runtimeKeysFromEnv()), ...Object.values(runtimeKeys ?? {})]
+    const secrets = [...new Set([...Object.values(runtimeKeysFromEnv()),
+      ...["OPENAI", "ANTHROPIC", "GOOGLE", "DEEPSEEK"].flatMap(name => process.env[name + "_API_KEYS"]?.split(",") ?? []), ...Object.values(runtimeKeys ?? {})]
       .map(value => value?.trim()).filter(Boolean))]
       .sort((a, b) => b.length - a.length)
     const redactText = (text: string) => secrets.reduce((safe, secret) => safe.replaceAll(secret, "[redacted]"), text)
@@ -64,8 +61,6 @@ export async function executeAgentJob(id: string, requestedAttempt?: number) {
         typeof value === "string" ? redactText(value) : value)) as T
 
     const active = new AbortController()
-    controller = active
-    controllers.set(id, active)
 
     const isCurrentAttempt = async () => {
       const current = await getStreamJobStatus(id)
@@ -151,8 +146,8 @@ export async function executeAgentJob(id: string, requestedAttempt?: number) {
     const result = await runAgentOnServer({
       userId: job.userId, jobId: id, executionAttempt: attempt, interventionSessionId: id,
       userInput: job.input, activeProvider: { ...provider, ...(upstream ? { baseUrl: upstream } : {}) },
-      runtimeKeys, allowLocalFileAccess: false,
-      chatHistory: run.chatHistory, inference: run.inference, planRetryMessage: run.planRetryMessage, signal,
+      organizationId, allowedProviders, runtimeKeys, allowLocalFileAccess: false,
+      projectId: run.projectId, chatHistory: run.chatHistory, inference: run.inference, planRetryMessage: run.planRetryMessage, signal,
       peerReviewCheckpoint: parsePeerReviewCheckpoint(job.checkpoint),
       checkpoint: {
         nodes: plan,
@@ -183,21 +178,29 @@ export async function executeAgentJob(id: string, requestedAttempt?: number) {
   } catch (error) {
     // Flush earlier events before appending the terminal event.
     flushDeltas?.()
-    await writes.catch(() => console.error("[agent job] progress write failed"))
+    try {
+      await writes
+      if (error instanceof JobAwaitingApproval && job?.userId) {
+        const pending = await suspendForApproval(id, job.userId, job.executionAttempt, error.stepKey, error.event)
+        if (pending) await bus.publish(id, pending)
+        return
+      }
+    } catch {
+      console.error("[agent job] progress or approval write failed", id)
+    }
     const replan = error instanceof WorkflowPlanParseError
     const message = replan ? "WorkflowPlanParseError" : error instanceof Error && error.message === "MissingApiKey"
       ? "MissingApiKey"
       : "AgentJobExecutionFailed"
-    if (!job) { console.error("[agent job] claim failed", id); return }
+    if (!job) throw new Error("AgentJobClaimFailed")
     try {
       const result = await failStreamJob(id, message, job.executionAttempt, replan ? "replan" : undefined)
       if (result?.event) await bus.publish(id, result.event)
       if (result?.event) console.error("[agent job] execution failed", id, message)
     } catch {
-      console.error("[agent job] terminal state could not be persisted", id)
+      throw new Error("AgentJobTerminalWriteFailed")
     }
   } finally {
     stopMonitor?.()
-    if (controller && controllers.get(id) === controller) controllers.delete(id)
   }
 }

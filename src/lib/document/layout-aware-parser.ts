@@ -19,6 +19,7 @@ export type LayoutParseResult = {
   warnings: string[]
   chunks: AcademicChunk[]
   ragContext: string
+  layoutBlocks?: LayoutTextBlock[]
 }
 
 export type ExternalLayoutParserRequest = {
@@ -135,7 +136,12 @@ async function callExternalLayoutParser(
     }
     const text = (data.text ?? data.markdown ?? "").trim()
     if (!text) return null
-    return { text, blocks: data.blocks }
+    const blocks = Array.isArray(data.blocks) ? data.blocks.filter(b =>
+      b && typeof b.text === "string" && Number.isInteger(b.page) && b.page > 0 &&
+      (Number.isFinite(b.x) && Number.isFinite(b.y) ||
+       (Array.isArray(b.bbox) && b.bbox.length === 4 && b.bbox.every(Number.isFinite)))
+    ).map(b => ({ ...b, x: b.x ?? b.bbox![0], y: b.y ?? b.bbox![1] })) : undefined
+    return { text, blocks }
   } catch (e) {
     const msg = e instanceof Error ? `${e.name}:${e.message}` : String(e)
     console.warn(`[layout-parser] external parser failed, falling back to local (${msg})`)
@@ -186,6 +192,7 @@ function finalizeParseResult(input: {
     warnings: input.warnings,
     chunks,
     ragContext: formatAcademicChunksForContext(chunks),
+    layoutBlocks: input.layoutBlocks,
   }
 }
 

@@ -1,6 +1,7 @@
 "use client"
 
 import { memo, useCallback, useEffect, useRef } from "react"
+import { appPath } from "@/lib/app-path"
 import { BookOpen } from "lucide-react"
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table"
 import { EditorContent, useEditor } from "@tiptap/react"
@@ -106,6 +107,7 @@ const CanvasEditorInner = memo(function CanvasEditorInner({
   return (
     <div className={cn("flex min-h-0 min-w-0 flex-col", className)}>
       <div className="mb-3 flex shrink-0 items-center justify-end gap-2 border-b border-border/40 pb-2">
+        {process.env.NEXT_PUBLIC_COLLAB_URL && <a className="mr-auto text-xs underline" href={appPath("/") + "?canvas=" + encodeURIComponent(docId)}>协同编辑</a>}
         <Button
           type="button"
           variant="outline"

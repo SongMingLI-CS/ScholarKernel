@@ -7,11 +7,10 @@ type RouteCtx = { params: Promise<{ id: string }> }
 
 export async function POST(req: Request, ctx: RouteCtx) {
   const { id: conversationId } = await ctx.params
-  const body = await parseJsonBody<CreateDocumentBody>(req)
-
   try {
     const userId = await resolveUserIdFromRequest(req)
     if (!userId) return jsonError("Unauthorized", 401)
+    const body = await parseJsonBody<CreateDocumentBody>(req)
 
     const conversation = await prisma.conversation.findFirst({
       where: { id: conversationId, ...conversationOwnerWhere(userId) },

@@ -10,8 +10,12 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
       postgres:
-        image: postgres:16
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: password
@@ -36,17 +40,30 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Sync database schema
-        run: npx prisma db push
+      - name: Deploy committed migrations
+        run: npm run db:migrate
 
-      - name: Unit tests
+      - name: Unit and integration tests
         run: npm test
+        env:
+          SCHOLAR_TEST_JOB_DB: "1"
+          SCHOLAR_TEST_REDIS_URL: redis://127.0.0.1:6379/5
+          SCHOLAR_TEST_AGENT_REDIS_URL: redis://127.0.0.1:6379/3
+
+      - name: Academic regression gate
+        run: npm run eval
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: academic-eval
+          path: evals/reports/
 
       - name: Lint
         run: npm run lint

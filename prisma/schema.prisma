@@ -10,12 +10,16 @@ datasource db {
 // --- NextAuth.js standard models ---
 
 model User {
+  editing DocumentEditor[]
   id            String    @id @default(cuid())
   name          String?
   email         String?   @unique
   emailVerified DateTime?
   image         String?
   passwordHash  String?
+  passwordLoginEnabled Boolean @default(false)
+  personalOrganization Organization?
+  memberships OrganizationMember[]
   accounts      Account[]
   sessions      Session[]
   conversations Conversation[]
@@ -61,6 +65,9 @@ model VerificationToken {
 // --- Application models ---
 
 model Conversation {
+  organizationId String?
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  @@index([organizationId])
   id        String     @id @default(cuid())
   userId    String?
   user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -75,6 +82,11 @@ model Conversation {
 }
 
 model Document {
+  editors DocumentEditor[]
+  revisions DocumentRevision[]
+  organizationId String?
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  @@index([organizationId])
   id             String       @id @default(cuid())
   conversationId String
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
@@ -110,12 +122,16 @@ model UserSetting {
 enum AgentJobStatus {
   pending
   running
+  waiting_approval
   done
   error
   cancelled
 }
 
 model AgentJob {
+  organizationId String?
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  @@index([organizationId])
   id           String         @id @default(cuid())
   userId       String?
   user         User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -141,6 +157,9 @@ model AgentJob {
   executionAttempt Int      @default(1)
   attemptStartSequence Int  @default(0)
   steps          AgentJobStep[]
+  interventions  HumanIntervention[]
+
+  @@index([status, executionDeadline])
 
   @@unique([userId, idempotencyKey])
   @@index([userId, status, updatedAt])
@@ -187,6 +206,9 @@ model AgentJobStep {
 // --- Billing models ---
 
 model UserBilling {
+  organizationId String?
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  @@index([organizationId])
   userId     String   @id
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   totalSpent Float    @default(0)
@@ -252,4 +274,169 @@ model BillingWebhookEvent {
   createdAt DateTime @default(now())
 
   @@id([provider, eventId])
+}
+
+enum OrganizationRole {
+  owner
+  admin
+  researcher
+  viewer
+}
+
+model Organization {
+  id               String @id @default(cuid())
+  name             String
+  personalUserId   String? @unique
+  personalUser     User? @relation(fields: [personalUserId], references: [id], onDelete: Cascade)
+  allowedProviders String[] @default([])
+  retentionDays    Int?
+  createdAt        DateTime @default(now())
+  members          OrganizationMember[]
+  workspaces       Workspace[]
+  conversations    Conversation[]
+  documents        Document[]
+  jobs             AgentJob[]
+  billing          UserBilling[]
+}
+
+model OrganizationMember {
+  organizationId String
+  userId         String
+  role           OrganizationRole
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, userId])
+  @@index([userId])
+}
+
+model Workspace {
+  id             String @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id           String @id @default(cuid())
+  orgId        String
+  actorId      String
+  action       String
+  resourceType String
+  resourceId   String
+  ip           String?
+  userAgent    String?
+  metadata     Json?
+  createdAt    DateTime @default(now())
+
+  @@index([orgId, createdAt])
+}
+
+model PendingObjectDeletion {
+  key       String @id
+  createdAt DateTime @default(now())
+}
+
+enum HumanInterventionStatus {
+  pending
+  approved
+  redirected
+  expired
+}
+
+model HumanIntervention {
+  id          String                  @id @default(cuid())
+  jobId       String
+  job         AgentJob                @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  userId      String
+  attempt     Int
+  nodeId      String
+  stepKey     String
+  reason      String
+  status      HumanInterventionStatus @default(pending)
+  instruction String?
+  createdAt   DateTime                @default(now())
+  resolvedAt  DateTime?
+  expiresAt   DateTime
+
+  @@unique([jobId, attempt, nodeId])
+  @@index([userId, status, expiresAt])
+}
+
+model Project {
+  id             String   @id @default(cuid())
+  userId         String
+  organizationId String?
+  name           String
+  documents      LibraryDocument[]
+  createdAt      DateTime @default(now())
+
+  @@unique([userId, name])
+}
+
+model LibraryDocument {
+  id             String   @id @default(cuid())
+  userId         String
+  organizationId String?
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title          String
+  objectKey      String?  @unique
+  mimeType       String?
+  size           Int?
+  sourceKey      String?
+  doi            String?
+  arxivId        String?
+  content        String?
+  sections       Json?
+  formulas       Json?
+  status         String   @default("queued")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  chunks         DocumentChunk[]
+
+  @@unique([projectId, sourceKey])
+  @@index([userId, organizationId, projectId, status])
+  @@index([status, updatedAt])
+}
+
+model DocumentChunk {
+  id           String   @id @default(cuid())
+  documentId   String
+  document     LibraryDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  ordinal      Int
+  text         String
+  page         Int?
+  bbox         Json?
+  sectionTitle String?
+  embedding    Unsupported("vector(1536)")?
+  tsv          Unsupported("tsvector")?
+
+  // Vector cosine HNSW is defined in the project_library SQL migration.
+  @@index([tsv], type: Gin)
+
+  @@unique([documentId, ordinal])
+}
+
+model DocumentEditor {
+  documentId String
+  userId String
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([documentId, userId])
+}
+
+model DocumentRevision {
+  id String @id @default(cuid())
+  documentId String
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  actorId String
+  version Int
+  content String
+  state Bytes?
+  createdAt DateTime @default(now())
+  @@unique([documentId, version])
 }

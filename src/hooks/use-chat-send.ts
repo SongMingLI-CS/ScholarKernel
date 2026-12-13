@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
 import { appPath } from "@/lib/app-path"
+import { useLibrary } from "@/store/library"
 import { AgentJobClientError, agentJobStreamPath, cancelBrowserJob, consumeAgentJob, submitBrowserJob } from "@/lib/agent-job-client"
 import type { JobEvent, JobResult } from "@/lib/agent-job-protocol"
 import type { AgentExecutorHooks } from "@/lib/agent/executor-types"
@@ -350,6 +351,7 @@ export function useChatSend({ input, setInput, lockToBottomOnce, followBottomRef
         showResult(run, await executor.run(userInput, { planRetryMessage }))
       } else if (convId) {
         const accepted = await submitBrowserJob({
+          projectId: useLibrary.getState().projectId,
           userInput, provider: { providerId: provider.providerId, model: provider.model },
           inference: st.settings.inference, chatHistory: history, planRetryMessage, lang: st.settings.lang,
           conversationId: convId, assistantMessageId: assistant.id, userMessageId: regenerate ? undefined : userMessage.id,

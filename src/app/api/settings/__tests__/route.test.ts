@@ -13,8 +13,8 @@ vi.mock("@/lib/auth-user", () => ({
 }))
 
 vi.mock("@/lib/crypto-server", () => ({
-  encryptForStorage: (plain: string) => `enc:${plain}`,
-  decryptFromStorage: (stored: string) => stored.replace(/^enc:/, ""),
+  encryptRuntimeSecret: (plain: string) => `enc:${plain}`,
+  decryptRuntimeSecret: (stored: string) => stored.replace(/^enc:/, ""),
 }))
 
 vi.mock("@/lib/prisma", () => ({

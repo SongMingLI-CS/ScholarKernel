@@ -14,6 +14,7 @@ import type {
   PeerReviewStreamProgress,
   SubtaskResult,
 } from "@/lib/agent/executor-types"
+import { JobAwaitingApproval } from "@/lib/agent/job-step-checkpoint"
 import { waitForHumanIntervention } from "@/lib/agent/human-intervention-gate"
 import { pruneWorkflowAfterHumanIntervention } from "@/lib/agent/human-intervention-pruning"
 import { shouldTriggerPeerReviewBreakpoint, hasPeerReviewScoreGap } from "@/lib/agent/peer-review-score-gap"
@@ -151,7 +152,8 @@ async function defaultGenerateReviewStream(
 
   const active = deps.activeProvider
   const runtimeKeys = deps.getRuntimeKeys?.() ?? deps.runtimeKeys
-  const model = buildGenModelForCloudInference(active, runtimeKeys, node)
+  const base = buildGenModelForCloudInference(active, runtimeKeys, node)
+  const model = deps.routeModel?.("peer_review", base) ?? base
   const modelUsed = normalizeModelId(active.providerId, active.model)
 
   const streamed = streamText({
@@ -172,7 +174,7 @@ async function defaultGenerateReviewStream(
     },
     deps.signal,
     {
-      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, modelUsed, usage, ttftMs),
+      onStreamComplete: ({ ttftMs, usage }) => recordLlmUsageAsync(deps, typeof model !== "string" && model?.modelId || modelUsed, usage, ttftMs),
     }
   )
 
@@ -422,6 +424,15 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
     const reason = hasPeerReviewScoreGap(r1Out.text, r2Out.text)
       ? "Reviewer scores diverge — wait for expert guidance"
       : "Wait for expert guidance"
+
+    if (deps.jobId && checkpoint && !savedDecision) {
+      hooks.onNodePatch?.(r3Node.id, {
+        status: "pending_approval", metadata: { interventionReason: reason, personaId: "area_chair" },
+      })
+      throw new JobAwaitingApproval(`${prefix}:decision`, {
+        sessionId, nodeId: r3Node.id, status: "pending_approval", reason,
+      })
+    }
 
     const waitFn = input.waitForHumanIntervention ?? waitForHumanIntervention
     let applied: AppliedDecision

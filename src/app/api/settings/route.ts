@@ -8,7 +8,7 @@ import {
   type ThemeMode,
 } from "@/store/useAgentStore"
 import { DEFAULT_USER_ID, resolveUserIdFromRequest } from "@/lib/auth-user"
-import { decryptFromStorage, encryptForStorage } from "@/lib/crypto-server"
+import { decryptRuntimeSecret, encryptRuntimeSecret } from "@/lib/crypto-server"
 import type { SettingsPatchBody, SettingsResponse } from "@/lib/db-types"
 import { prisma } from "@/lib/prisma"
 
@@ -27,20 +27,16 @@ function mergeRuntimeKeysStored(existing: RuntimeKeys | null, incoming: Partial<
   return sanitizeRuntimeKeys(out)
 }
 
-function decryptRuntimeKeys(stored: string | null | undefined): RuntimeKeys | null {
+async function decryptRuntimeKeys(stored: string | null | undefined): Promise<RuntimeKeys | null> {
   if (!stored) return null
-  try {
-    const plaintext = decryptFromStorage(stored)
-    const parsed = JSON.parse(plaintext) as Partial<RuntimeKeys>
-    return sanitizeRuntimeKeys({ ...EMPTY_RUNTIME_KEYS, ...parsed })
-  } catch {
-    return null
-  }
+  const plaintext = await decryptRuntimeSecret(stored)
+  const parsed = JSON.parse(plaintext) as Partial<RuntimeKeys>
+  return sanitizeRuntimeKeys({ ...EMPTY_RUNTIME_KEYS, ...parsed })
 }
 
-function encryptRuntimeKeys(keys: RuntimeKeys | null): string | null {
+async function encryptRuntimeKeys(keys: RuntimeKeys | null): Promise<string | null> {
   if (!keys) return null
-  return encryptForStorage(JSON.stringify(keys))
+  return encryptRuntimeSecret(JSON.stringify(keys))
 }
 
 async function getOrCreateSettings(userId: string) {
@@ -54,18 +50,18 @@ async function getOrCreateSettings(userId: string) {
   })
 }
 
-function toSettingsResponse(row: {
+async function toSettingsResponse(row: {
   userId: string
   theme: string
   runtimeKeys: string | null
   updatedAt: Date
-}): SettingsResponse {
+}): Promise<SettingsResponse> {
   const hosted = isHostedMode()
   return {
     ...(hosted ? { hosted: true } : {}),
     userId: row.userId,
     theme: row.theme === "light" ? "light" : "dark",
-    runtimeKeys: hosted ? null : decryptRuntimeKeys(row.runtimeKeys),
+    runtimeKeys: hosted ? null : await decryptRuntimeKeys(row.runtimeKeys),
     updatedAt: row.updatedAt.toISOString(),
   }
 }
@@ -75,7 +71,7 @@ export async function GET(req: Request) {
     const userId = await resolveUserIdFromRequest(req)
     if (!userId) return jsonError("Unauthorized", 401)
     const row = await getOrCreateSettings(userId)
-    return jsonOk(toSettingsResponse(row))
+    return jsonOk(await toSettingsResponse(row))
   } catch {
     console.error("[GET /api/settings] settings read failed")
     return jsonError("Failed to load settings", 500)
@@ -90,7 +86,7 @@ export async function PATCH(req: Request) {
     if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("Invalid body", 400)
     if (isHostedMode() && body.runtimeKeys !== undefined) return jsonError("Provider keys are managed by the server", 400)
     const current = await getOrCreateSettings(userId)
-    const currentKeys = body.runtimeKeys !== undefined ? decryptRuntimeKeys(current.runtimeKeys) : null
+    const currentKeys = body.runtimeKeys != null ? await decryptRuntimeKeys(current.runtimeKeys) : null
 
     const nextTheme: ThemeMode | undefined =
       body.theme === "light" || body.theme === "dark" ? body.theme : undefined
@@ -104,11 +100,11 @@ export async function PATCH(req: Request) {
       where: { userId: current.userId },
       data: {
         ...(nextTheme ? { theme: nextTheme } : {}),
-        ...(body.runtimeKeys !== undefined ? { runtimeKeys: encryptRuntimeKeys(nextKeys) } : {}),
+        ...(body.runtimeKeys !== undefined ? { runtimeKeys: await encryptRuntimeKeys(nextKeys) } : {}),
       },
     })
 
-    return jsonOk(toSettingsResponse(updated))
+    return jsonOk(await toSettingsResponse(updated))
   } catch {
     console.error("[PATCH /api/settings] settings write failed")
     return jsonError("Failed to update settings", 500)

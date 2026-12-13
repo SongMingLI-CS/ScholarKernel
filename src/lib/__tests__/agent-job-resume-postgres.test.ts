@@ -18,7 +18,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("reuses a paid reviewer after 
   const { buildPeerReviewWorkflowNodes } = await import("@/lib/agent/planner")
   const { submitAgentJob, resumeAgentJob, readJobEvents } = await import("@/lib/agent-job-store")
   const { executeAgentJob } = await import("@/lib/agent-job-runner")
-  const gate = await import("@/lib/agent/human-intervention-gate")
+  const gate = await import("@/lib/agent-intervention")
   const planner = vi.spyOn(AgentExecutor.prototype, "plan").mockResolvedValue(buildPeerReviewWorkflowNodes())
   const userId = "wp02-" + randomUUID()
   await prisma.user.create({ data: { id: userId } })
@@ -53,15 +53,20 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("reuses a paid reviewer after 
     review.mockClear()
     const artifactId = `agent-${job.id}`
     await prisma.document.create({ data: { id: artifactId, conversationId: conversation.id, title: "Existing Canvas" } })
-    const executing = executeAgentJob(job.id, 2)
-    try {
-      await vi.waitFor(() => expect(gate.getPendingIntervention(job.id, userId)).not.toBeNull(), { timeout: 2500 })
-      expect(gate.resolveHumanInterventionSession(job.id, { action: "approve" }, userId).ok).toBe(true)
-    } catch (error) {
-      gate.cancelHumanInterventionSession(job.id)
-      throw error
-    }
-    await executing
+    await executeAgentJob(job.id, 2)
+    await expect(prisma.agentJob.findUniqueOrThrow({ where: { id: job.id } })).resolves.toMatchObject({
+      status: "waiting_approval", executionAttempt: 2, quotaHoldTokens: expect.any(Number),
+    })
+    await expect(gate.getPendingApproval(job.id, "another-user")).resolves.toBeNull()
+    const pending = await gate.getPendingApproval(job.id, userId)
+    expect(pending).toMatchObject({ status: "pending", nodeId: "peer-r3" })
+    const decision = { jobId: job.id, userId, nodeId: pending!.nodeId, action: "approve" as const }
+    await expect(gate.decideApproval({ ...decision, userId: "another-user" })).resolves.toBeNull()
+    await expect(gate.decideApproval({ ...decision, nodeId: "wrong" })).resolves.toBeNull()
+    const approvals = await Promise.all([gate.decideApproval(decision), gate.decideApproval(decision)])
+    expect(approvals.filter(Boolean)).toHaveLength(1)
+    expect(await gate.getPendingApproval(job.id, userId)).toBeNull()
+    await executeAgentJob(job.id, 2)
     await expect(prisma.agentJob.findUnique({ where: { id: job.id } })).resolves.toMatchObject({ status: "done", executionAttempt: 2, quotaHoldTokens: 0 })
     expect(planner).toHaveBeenCalledTimes(1)
     expect(review.mock.calls.map(([arg]) => arg.personaId)).toEqual(["innovation_scout", "area_chair"])

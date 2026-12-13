@@ -71,8 +71,10 @@ describe("middleware-auth", () => {
     expect(unauthorizedJsonBody).toEqual({ error: "Unauthorized", status: 401 })
   })
 
-  it("matcher only lists protected API and workspace paths", () => {
+  it("matcher covers public HTML for nonces and protected API and workspace paths", () => {
     expect(MIDDLEWARE_MATCHER).toEqual([
+      "/",
+      "/login",
       "/api/:path*",
       "/dashboard",
       "/dashboard/:path*",

@@ -3,7 +3,7 @@
 ## 仓库
 
 - **产品主仓**：[github.com/SongMingLI-CS/ScholarKernel](https://github.com/SongMingLI-CS/ScholarKernel)
-- **本目录**：`scholarkernel-web` — ScholarKernel Web 客户端（Next.js + App Router API + Prisma SQLite）
+- **本目录**：`scholarkernel-web` — ScholarKernel Web 全栈应用（Next.js + App Router API + Prisma PostgreSQL）
 
 ## Next.js 16
 
@@ -21,7 +21,7 @@
 
 ## 技术栈
 
-Next.js 16 · React 19 · TypeScript · Prisma (SQLite) · Zustand · Vercel AI SDK · Tailwind 4
+Next.js 16 · React 19 · TypeScript · Prisma (PostgreSQL + pgvector) · Redis + BullMQ · Zustand · Vercel AI SDK · Tailwind 4
 
 ## 关键路径
 
@@ -36,9 +36,12 @@ npm run dev      # 开发
 npm test         # Vitest（TDD 闭环必跑）
 npm run lint     # ESLint（TDD 闭环必跑）
 npm run build    # prisma generate + next build
-npm run db:push  # 同步 schema
+npm run db:migrate # 在 Web 和 Worker 启动前单独部署迁移
+npm run worker   # Redis + BullMQ 消费器
+npm run collab   # 可选 Hocuspocus 服务
+npm run eval     # 离线学术回归测试
 ```
 
 ## 安全
 
-勿提交 `.env*`、`prisma/dev.db`、明文 API Key。`generated/prisma` 为生成目录。
+勿提交 `.env*`（`.env.example` 除外）、数据库文件或明文 API Key。浏览器不得发送 `runtimeKeys`。`generated/prisma` 为生成目录。

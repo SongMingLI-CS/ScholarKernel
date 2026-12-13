@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
 vi.mock("next/server", async (original) => ({ ...await original<typeof import("next/server")>(), after: state.after }))
 vi.mock("@/lib/auth-user", () => ({ resolveUserIdFromRequest: state.auth }))
 vi.mock("@/lib/agent-server-run", () => ({ runAgentOnServer: state.run }))
-vi.mock("@/lib/agent-job-runner", () => ({ executeAgentJob: state.enqueue, abortExecutingJob: vi.fn() }))
+vi.mock("@/lib/agent-queue", () => ({ dispatchAgentJob: state.enqueue, canDispatchAgentJobs: () => true }))
 vi.mock("@/lib/agent-job-store", () => ({
   submitAgentJob: state.submit,
   getStreamJobForUser: state.owned,
@@ -42,7 +42,7 @@ const submit = (data: unknown, headers: HeadersInit = { "Idempotency-Key": "abc"
 describe("agent jobs HTTP workflow", () => {
   beforeEach(() => {
     state.auth.mockResolvedValue("user-a")
-    state.submit.mockResolvedValue({ id: "job-one", status: "pending" })
+    state.submit.mockResolvedValue({ id: "job-one", executionAttempt: 1, eventSequence: 0, status: "pending" })
     state.read.mockResolvedValue([])
     state.run.mockResolvedValue({ final: "hi", nodes: [], sources: [] })
     state.owned.mockResolvedValue({ status: "running", eventSequence: 0 })
@@ -60,7 +60,7 @@ describe("agent jobs HTTP workflow", () => {
       expect(state.submit).toHaveBeenCalledWith("user-a", expect.objectContaining({ userInput: body.userInput }), "abc")
       expect(state.run).not.toHaveBeenCalled()
       await state.after.mock.calls[0]?.[0]()
-      expect(state.enqueue).toHaveBeenCalledWith("job-one")
+      expect(state.enqueue).toHaveBeenCalledWith({ id: "job-one", executionAttempt: 1, eventSequence: 0 }, "run_job")
     } finally {
       vi.unstubAllEnvs()
     }
@@ -134,7 +134,7 @@ describe("agent jobs HTTP workflow", () => {
 
   it("queues one resumed attempt and returns a cursor on the original job", async () => {
     const { POST: resume } = await import("../[id]/resume/route")
-    state.resume.mockResolvedValueOnce({ id: "job-one", executionAttempt: 2, attemptStartSequence: 8 })
+    state.resume.mockResolvedValueOnce({ id: "job-one", executionAttempt: 2, eventSequence: 8, attemptStartSequence: 8 })
     const req = new Request(base + "/job-one/resume", { method: "POST" })
     state.auth.mockResolvedValueOnce(null)
     expect((await resume(req, context)).status).toBe(401)
@@ -144,7 +144,7 @@ describe("agent jobs HTTP workflow", () => {
     expect(await result.json()).toMatchObject({ jobId: "job-one", status: "pending", attempt: 2, afterSeq: 8 })
     expect(state.resume).toHaveBeenCalledWith("job-one", "user-a")
     await state.after.mock.calls[0]?.[0]()
-    expect(state.enqueue).toHaveBeenCalledWith("job-one", 2)
+    expect(state.enqueue).toHaveBeenCalledWith({ id: "job-one", executionAttempt: 2, eventSequence: 8 }, "resume_job")
   })
 
   it("resumes SSE from the latest attempt rather than stopping at an old error", async () => {

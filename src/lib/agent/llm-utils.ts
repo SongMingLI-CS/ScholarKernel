@@ -515,7 +515,8 @@ export async function rewriteResearchSearchQuery(
           "deepseek_openai_compat"
         ),
       })
-      const model = openai.chat("deepseek-chat")
+      const base = openai.chat("deepseek-chat")
+      const model = deps.routeModel?.("query_rewrite", base) ?? base
       const historySlice = trimHistoryToContextLimit(
         extractLlmHistory(opts.history, opts.userInput),
         opts.userInput,
@@ -547,7 +548,7 @@ export async function rewriteResearchSearchQuery(
         ],
       })
 
-      await recordLlmUsageAsync(deps, "deepseek-chat", totalUsage ?? usage)
+      await recordLlmUsageAsync(deps, typeof model !== "string" && model?.modelId || "deepseek-chat", totalUsage ?? usage)
       const rewritten = text
         .trim()
         .replace(/^["'`]+|["'`]+$/g, "")

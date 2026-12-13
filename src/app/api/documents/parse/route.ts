@@ -1,3 +1,4 @@
+import { enforceRateLimit } from "@/lib/rate-limit"
 import { jsonError, jsonOk } from "@/lib/api-utils"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { parseLayoutAwareDocument } from "@/lib/document/layout-aware-parser"
@@ -12,6 +13,8 @@ export async function POST(req: Request) {
     // 放在读 body 之前 —— 未登录的请求不该先把 8MB 上传读进内存。
     const userId = await resolveUserIdFromRequest(req)
     if (!userId) return jsonError("Unauthorized", 401)
+    const limited = await enforceRateLimit(req, "parse", { userId })
+    if (limited) return limited
 
     // 先看声明体积再解析：req.formData() 会把整个 body 读进内存，
     // 放在它之后比对 file.size 无法阻止超大请求占用内存。

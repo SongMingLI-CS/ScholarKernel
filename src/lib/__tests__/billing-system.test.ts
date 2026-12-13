@@ -165,6 +165,7 @@ describe("quota circuit breaker", () => {
   })
 
   it("intercepts agent run before LLM dispatch", async () => {
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "1")
     const s = getState("user-billing-test")
     s.tokenUsed = DEFAULT_FREE_TOKEN_QUOTA
 

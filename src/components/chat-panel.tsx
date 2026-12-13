@@ -1,5 +1,7 @@
 "use client"
 
+import { ProjectLibrary } from "@/components/project-library"
+
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion } from "framer-motion"
 import { ArrowDown, ArrowUp, Bolt, Check, Copy, Download, Eraser, FileDown, FileText, Library, Link2, Menu, Paperclip, Radio, RotateCcw, Square } from "lucide-react"
@@ -1219,6 +1221,7 @@ const ChatPanelInner = memo(function ChatPanelInner() {
                 ))}
               </div>
               <div className="flex items-end gap-2">
+              <ProjectLibrary />
               <input
                 ref={fileInputRef}
                 type="file"

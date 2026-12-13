@@ -70,7 +70,7 @@ export async function safeReadTextFile(
 
   const pathMod = await import("node:path")
   const fs = await import("node:fs")
-  const root = process.cwd()
+  const root = path.resolve(/* turbopackIgnore: true */ process.cwd())
   const abs = pathMod.join(root, p)
 
   const outsideError = {

@@ -5,6 +5,7 @@ import type { ScholarDocument } from "@/lib/db-types"
 import type { Lang } from "@/store/types"
 
 export type JobSubmission = {
+  projectId?: string
   userInput: string
   provider: ActiveProviderConfig
   chatHistory?: ChatHistoryEntry[]
@@ -18,7 +19,7 @@ export type JobSubmission = {
 
 export type JobAccepted = {
   jobId: string
-  status: "pending" | "running" | "done" | "error" | "cancelled"
+  status: "pending" | "running" | "waiting_approval" | "done" | "error" | "cancelled"
   streamUrl: string
 }
 

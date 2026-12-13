@@ -138,6 +138,7 @@ describe("/api/conversations/[id]/messages", () => {
 
     expect(res.status).toBe(201)
     expect(upsert).toHaveBeenCalledTimes(1)
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "m1", conversationId: "conv-1" } }))
   })
 
   it("POST 对全新 id 直接走 upsert 的 create 分支（不做多余拒绝）", async () => {

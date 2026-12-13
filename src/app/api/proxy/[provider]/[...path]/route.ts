@@ -1,14 +1,13 @@
+import { enforceRateLimit, resolveClientIp } from "@/lib/rate-limit"
 import { jsonError } from "@/lib/api-utils"
 import {
   ProxyBodyTooLargeError,
   capUpstreamResponseStream,
   checkProxyAuth,
-  checkRateLimit,
   isKnownProxyProvider,
   logProxyRequest,
   readBoundedRequestBody,
   readUpstreamDeclaredContentLength,
-  resolveClientIp,
   resolveProxyMaxResponseBytes,
   resolveProxyUpstreamTimeoutMs,
   resolveProxyUpstreamUrl,
@@ -37,8 +36,8 @@ async function handleProxy(req: Request, ctx: RouteCtx) {
   if (!authResult.ok) return jsonError(authResult.message, authResult.status)
 
   const clientIp = resolveClientIp(req)
-  const rate = checkRateLimit(clientIp)
-  if (!rate.ok) return jsonError(rate.message, rate.status)
+  const limited = await enforceRateLimit(req, "proxy", { userId: authResult.userId })
+  if (limited) return limited
 
   const upstreamUrl = resolveProxyUpstreamUrl(provider, pathSegments)
   if (!upstreamUrl) return jsonError("Invalid proxy path", 400)

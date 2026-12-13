@@ -1,3 +1,4 @@
+import { enforceRateLimit } from "@/lib/rate-limit"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
 import { getStreamJobForUser, getStreamJobStatus, readJobEvents } from "@/lib/agent-job-store"
 import { isTerminalJobEvent, isTerminalJobStatus, type JobEvent } from "@/lib/agent-job-protocol"
@@ -19,6 +20,8 @@ function contiguousPrefix(events: JobEvent[], after: number) {
 export async function GET(req: Request, { params }: Context) {
   const userId = await resolveUserIdFromRequest(req)
   if (!userId) return jsonError("Unauthorized", 401)
+  const limited = await enforceRateLimit(req, "agent", { userId })
+  if (limited) return limited
   const { id } = await params
   let job = await getStreamJobForUser(id, userId)
   if (!job) return jsonError("Not found", 404)

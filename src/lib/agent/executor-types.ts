@@ -55,6 +55,9 @@ export type AgentExecutorDeps = {
     serper?: string
   }
   getRuntimeKeys?: () => AgentExecutorDeps["runtimeKeys"] | null | undefined
+  routeModel?: ReturnType<typeof import("@/lib/llm/model-router").createModelPolicy>
+  scholarlySearch?: (query: string, limit: number) => Promise<AcademicSearchHit[]>
+  projectSources?: AcademicSearchHit[]
   search?: { tavilyApiKey?: string; serperApiKey?: string }
   inference?: { temperature?: number; maxTokens?: number; contextLimit?: number }
   sourceApiBase?: string

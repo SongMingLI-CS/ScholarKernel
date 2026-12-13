@@ -1,5 +1,7 @@
 "use client"
 
+import { LogoutButton } from "@/components/login-gate"
+
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
@@ -554,6 +556,7 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
           </Button>
         </div>
 
+        <LogoutButton />
         <div className="rounded-sm border border-border/60 bg-background/25 p-3 font-mono text-[10px] text-muted-foreground">
           <div className="flex items-center justify-between">
             <span>Route B · 云端多会话</span>

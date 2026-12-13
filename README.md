@@ -4,71 +4,81 @@ ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网�
 
 **产品主仓库**：[SongMingLI-CS/ScholarKernel](https://github.com/SongMingLI-CS/ScholarKernel)
 
-## Docker 部署
+## 部署与升级
+
+需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。先备份数据库、对象存储和密钥版本。升级现有数据库时保持 PostgreSQL 大版本一致，单独安装对应版本的 pgvector。不要把其他版本的数据卷直接挂到 PG16。
 
 ```bash
 cp .env.example .env
-# 填写 POSTGRES_PASSWORD、DATABASE_URL、ENCRYPTION_SECRET、AUTH_PASSWORD 等生产变量
-# DATABASE_URL=postgresql://scholarkernel:<POSTGRES_PASSWORD>@scholarkernel-db:5432/scholarkernel
-# DIRECT_URL 与 DATABASE_URL 相同（用于迁移）
-
+# 配置 POSTGRES_PASSWORD，分别生成 AUTH_SECRET 和 ENCRYPTION_SECRET
+openssl rand -base64 32
+# DATABASE_URL 与 DIRECT_URL 都指向 Compose 内网地址
+# postgresql://scholarkernel:<编码后的密码>@scholarkernel-db:5432/scholarkernel
+# 选择下文的登录模式，配置服务端模型密钥
 docker compose up --build -d
-# 应用监听 http://localhost:3001
-# PostgreSQL 数据持久化在 Docker volume `sk-postgres`
+docker compose ps -a
+# 需要协作时先设置 NEXT_PUBLIC_COLLAB_URL，再使用
+docker compose --profile collaboration up --build -d
 ```
 
-镜像启动时会自动执行 `prisma migrate deploy` 再 `npm start`。
+Compose 先等待数据库健康，再由一次性 `migrate` 服务执行 `npm run db:migrate`。退出码为 0 后启动 Web 和 Worker。默认 Web 绑定 `127.0.0.1:3001`，Redis 开启 AOF 和 noeviction。按需用 `docker compose up -d --scale worker=2` 扩容。探针为 `/api/health/live` 和 `/api/health/ready`，后者检查 PostgreSQL 及已配置的 Redis，不可用时返回 503。限制数据库、Redis 和容器端口仅供内网使用。
 
-## 开发
+自建发布流水线先运行一次 `npm run db:migrate`，用直连的 `DIRECT_URL` 执行 SQL。Web、Worker 运行时使用 `DATABASE_URL`。每个进程的池上限 `DATABASE_POOL_MAX=5`，空闲和建连超时分别为 `DATABASE_POOL_IDLE_MS=30000`、`DATABASE_POOL_TIMEOUT_MS=5000`。按副本总数为数据库预留连接。PG 扩展、全文索引、触发器、RLS 均在迁移中。Prisma 无法表示向量余弦 HNSW，检查自动生成的 SQL 并保留 `DocumentChunk_embedding_idx`，不要用 `db push` 替代迁移。
 
 ```bash
-npm install
-npm run db:push    # 首次同步 PostgreSQL schema
-npm run dev        # http://localhost:3000
+npm ci
+npm run db:migrate
+npm run build
+cp -R .next/static .next/standalone/.next/
+cp -R public .next/standalone/
+NEXT_MANUAL_SIG_HANDLE=1 node .next/standalone/server.js
+# 独立进程，需提供与 Web 一致的运行环境
+npm run worker
+npm run collab  # 可选，COLLAB_PORT 默认为 1234，公网通过 WSS 反向代理
 ```
 
-## 质量门禁（Agent / CI）
+## 开发和验收
+
+本地将共享变量放入 `.env`，运行迁移后分别启动 `npm run dev` 和 `npm run worker`。仅私有开发环境支持 `AGENT_INLINE_EXECUTION=1`。所有配置示例见 [.env.example](.env.example)，不要提交真实凭据。
 
 ```bash
-npm test           # Vitest
-npm run lint       # ESLint
-npm run build      # prisma generate + next build
+# 使用专用的测试数据库和独立 Redis 编号，先部署迁移
+SCHOLAR_TEST_JOB_DB=1 SCHOLAR_TEST_REDIS_URL=redis://127.0.0.1:6379/5 SCHOLAR_TEST_AGENT_REDIS_URL=redis://127.0.0.1:6379/3 npm test
+npm run lint
+npm run build
+npm run eval
+# 针对已启动的隔离 Hosted 实例和协作服务，需预装 Playwright Chromium
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
 ```
 
-Agent 挂机闭环见 [AGENTS.md](./AGENTS.md) 与 [.cursor/rules/](.cursor/rules/)。
+CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。准确率和 P95 只衡量这些固定用例。线上质量需要独立的真实论文与模型评测。
 
-## 环境变量
+## 登录和入口流量
 
-复制 `.env.example` 为 `.env.local` 并填写：
+| 模式 | 启用条件和行为 |
+|---|---|
+| 单人 | 设置 `AUTH_PASSWORD` 且 `AUTH_SINGLE_USER` 未设为 0。保留 `AUTH_USER_ID`（默认 primary_user）以及密码登录，关闭注册和第三方登录。 |
+| 多用户 | 显式设 `AUTH_SINGLE_USER=0`，或未配置单人密码且启用 Hosted 或 OAuth。POST `/api/auth/register`、`/api/auth/login` 接收 email 和 password。邮箱去空白转小写，密码至少 12 字符，含字母和数字，最多 72 个 UTF-8 字节。新建及重复注册统一返回 202。 |
+| 本地开放 | 未配置上述模式时沿用匿名账号，仅用于可信私网。可设 `PROXY_ACCESS_TOKEN` 限制代理。登录模式下代理校验会话。 |
 
-| 变量 | 必填 | 说明 |
-|------|------|------|
-| `DATABASE_URL` | 是 | PostgreSQL 连接串 |
-| `ENCRYPTION_SECRET` | **生产必填** | 服务端加密持久化 API Key；开发未设置时使用 dev fallback |
-| `DATABASE_ENCRYPTION_KEY` | 否 | 与 `ENCRYPTION_SECRET` 二选一（优先读 `ENCRYPTION_SECRET`） |
-| `PROXY_ACCESS_TOKEN` | 公开部署必填 | `/api/proxy/*` 鉴权；客户端经 `Authorization: Bearer` 或 sessionStorage `sk:proxy-access-token` 携带 |
-| `PROXY_RATE_LIMIT_PER_MIN` | 否 | 每 IP 每分钟 proxy 请求上限，默认 60 |
-| `AUTH_PASSWORD` | 公开部署建议 | 设置后需登录；API 与 Proxy 接受 session cookie |
-| `AUTH_SESSION_SECRET` | Auth 启用时必填 | 会话签名密钥；未设时回退 `ENCRYPTION_SECRET` |
-| `AUTH_USER_ID` | 否 | 登录用户的 DB userId，默认 `primary_user` |
+公开部署使用 HTTPS，入口覆盖不可信的 Host 和转发头。设置独立的 `AUTH_SECRET`，会话兼容旧 `AUTH_SESSION_SECRET`。按需配置 `GITHUB_ID + GITHUB_SECRET`、`GOOGLE_ID + GOOGLE_SECRET` 或 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`。回调地址使用 `AUTH_URL` 加 `/callback/github`、`/callback/google` 或 `/callback/oidc`。SAML 需经 OIDC 联邦网关。Hosted 下可设正整数 `HOSTED_SIGNUP_GRANT_MICRO_USD`，与创建用户同事务发放一次。
 
-生成生产密钥示例：`openssl rand -base64 32`
+`TRUSTED_PROXY_HOPS=0` 忽略转发头，所有未知 IP 共用限额。可信代理固定追加来源地址且禁止绕过代理时，可设置 1–32，从 X-Forwarded-For 右侧计数。以 IP、账号、组织及登录邮箱分别限流。每分钟默认额度为 proxy 60、agent 180、parse 15、checkout 10、register 5、login 10，变量为大写组名加 `_RATE_LIMIT_PER_MIN`。超限返回 429 和 Retry-After、X-RateLimit-Limit、X-RateLimit-Remaining。未配置 `REDIS_URL` 或瞬断时记录告警并退回进程内有界滑窗，此时多副本不共享额度。
 
-**生产启动**：`NODE_ENV=production` 时若未配置 `ENCRYPTION_SECRET`（或 `DATABASE_ENCRYPTION_KEY`），应用将在启动阶段失败，避免用默认密钥加密用户 API Key。
+## 数据隔离和密钥
 
-**公开部署 Proxy**：生产环境必须设置 `PROXY_ACCESS_TOKEN`；浏览器请求 `/api/proxy/*` 时需携带相同 token（Bearer 或 `X-ScholarKernel-Proxy-Token`）。开发环境未设置 token 时 proxy 开放以便本地调试。
+每个用户自动创建个人组织及工作区。组织事务通过 `withOrganization` 校验成员权限并设置事务级 `app.current_org_id`。仅非表所有者且无 BYPASSRLS 权限的数据库角色受 RLS 约束。旧个人路由和跨租户后台扫描仍依赖受信任的数据库服务角色与应用属主校验，不能直接给全部进程换成仅限单租户的角色。生产启用前验证自己的权限分层。
 
-## 隐私模型（简）
+Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机数据密钥及 AES-GCM 信封加密。生产必须提供 `ENCRYPTION_SECRET`（兼容 `DATABASE_ENCRYPTION_KEY`）。本地轮换时将旧版本和对应主密钥写入 `ENCRYPTION_PREVIOUS_KEYS` JSON，更新 `ENCRYPTION_KEY_VERSION` 与主密钥，备份后运行 `npm run rotate:keys`。验证全部重写且旧备份可恢复后再退役旧密钥。也可设置 `KMS_PROVIDER` 为 aws、gcp 或 vault，凭据及密钥名见配置模板。更换远端密钥名之前先用原配置解密迁移，保留原密钥访问权限。
 
-| 层级 | 存放内容 | 说明 |
-|------|----------|------|
-| 浏览器 sessionStorage | 运行时 API Key（明文） | 当前标签页推理使用 |
-| 浏览器 localStorage | 加密密钥包、Zustand 偏好 | 可选；主密码加密 |
-| PostgreSQL | 对话、加密后的 runtimeKeys | 服务端 AES 加密持久化 |
-| 第三方 LLM/检索 | 对话内容与检索 query | 由你选择的供应商处理 |
-| `/api/proxy` | 转发流量 | 不持久化请求体；生产需鉴权 |
+按组织配置 `allowedProviders` 和 `retentionDays`。每日由调度器运行 `npm run cleanup:retention`，清理到期内容并重试对象删除。导出与删除入口位于侧栏，活动任务或团队所有权会阻止删除。审计日志保留。第三方推理、检索、版面解析和向量接口会收到对应内容，应先核对供应商数据使用条款。
 
-勿将 `.env` / `.env.local` 提交到 Git。
+## 文献库、模型和观测
+
+- 对象存储使用 `S3_BUCKET` 和可选 S3/R2 端点。配置桶 CORS 仅允许应用域的 PUT、Content-Type 与 If-None-Match。上传签名有效 5 分钟，单文件最多 50 MiB。部署 HTTPS 时使用 HTTPS 对象端点。
+- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。切换嵌入模型后重建索引。精排使用 `RERANK_API_URL`。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- `LLM_MODEL_ROUTES` 是按角色列出候选模型的 JSON。配置 planner、query_rewrite、reasoning、peer_review、direct_chat，主凭据用对应 `_API_KEY`，路由可用 `_API_KEYS` 逗号列表轮询。429、5xx 在流建立前可切换备选，熔断状态按进程维护。
+- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。同一文档的连接应路由到同一协作进程。
 
 ## 技术栈
 
@@ -106,8 +116,10 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 
 事件和最终回复落在 PostgreSQL。配置 `REDIS_URL` 将启用 Redis Streams 缓存，
 单机开发默认使用有界内存缓存，两种配置均从 PostgreSQL 回放缺失事件。
-反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。后台执行由 Next.js
-`after()` 触发，当前依赖应用进程持续运行。进程中断后的自动续跑和跨副本人工审批将在独立 Worker 接入时提供。
+反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。生产任务需要 Redis 和独立 Worker。
+`AGENT_WORKER_CONCURRENCY` 默认 4。人工审批时任务进入 `waiting_approval`，释放 Worker，
+由属主通过 `POST /api/agent/intervention` 提交决定，任意 Worker 可恢复。
+`AGENT_APPROVAL_TTL_MS` 默认 86400000。Worker 定期补投待执行任务，运行中的任务异常中断后需等待过期再续跑。
 私有化部署沿用 token 配额。Hosted 部署按下文的余额账本预留和结算。
 
 Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供应商密钥，
@@ -117,7 +129,7 @@ Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供�
 
 ## Hosted 余额与 Stripe 充值
 
-启用 Hosted 计费前运行 `npm run db:migrate`。账户初始余额为零，历史 token 用量和
+启用 Hosted 计费前运行 `npm run db:migrate`。未配置体验金时初始余额为零，历史 token 用量和
 美元展示字段保留。新托管任务以微美元整数记账，创建和续跑均预留估算额度。
 结束时按该轮次已记录的用量结算；失败、取消或过期且无用量时释放冻结额。
 超出估算的用量仍按实扣除，余额可能为负。余额不足时新任务返回 HTTP 402。

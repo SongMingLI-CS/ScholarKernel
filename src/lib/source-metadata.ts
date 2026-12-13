@@ -1,3 +1,4 @@
+import { appPath } from "./app-path"
 /**
  * 来源条目（`message.metadata.sources`）的清洗。
  *
@@ -44,6 +45,8 @@ export function sanitizeSourceUrl(raw: unknown): string | null {
   if (!trimmed) return null
   const compact = trimmed.replace(URL_NOISE_RE, "")
   if (!compact) return null
+  const prefix = appPath("/api/documents/")
+  if (compact.startsWith(prefix) && /^[a-zA-Z0-9_-]+\/preview\?chunkId=[a-zA-Z0-9_-]+$/.test(compact.slice(prefix.length))) return compact
   let protocol: string
   try {
     protocol = new URL(compact).protocol

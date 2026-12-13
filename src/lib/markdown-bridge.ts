@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify"
 import katex from "katex"
 import { marked } from "marked"
 import TurndownService from "turndown"
@@ -27,13 +28,17 @@ function isUnsafeUrl(raw: string): boolean {
 
 /** 剥离已知执行面：危险标签、事件属性、javascript:/data: URL。 */
 function stripDangerousHtml(html: string): string {
-  return html
+  const filtered = html
     .replace(DANGER_PAIRED_RE, "")
     .replace(DANGER_STRAY_RE, "")
     .replace(URL_ATTR_RE, (whole, _lead: string, rawValue: string) =>
       isUnsafeUrl(rawValue) ? "" : whole
     )
     .replace(EVENT_ATTR_RE, "")
+  return DOMPurify.isSupported ? DOMPurify.sanitize(filtered, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["form", "input", "button", "textarea"],
+  }) : filtered
 }
 
 function renderKatex(tex: string, displayMode: boolean): string {

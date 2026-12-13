@@ -32,6 +32,7 @@ import { resolveUserIdFromRequest } from "@/lib/auth-user"
 
 describe("POST /api/agent/run", () => {
   beforeEach(() => {
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "1")
     vi.clearAllMocks()
     vi.mocked(resolveUserIdFromRequest).mockResolvedValue("user-test")
   })
@@ -57,6 +58,13 @@ describe("POST /api/agent/run", () => {
       })
     )
     expect(res.status).toBe(400)
+  })
+
+  it("disables in-process execution without explicit development opt-in", async () => {
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "")
+    const res = await POST(new Request("http://localhost/api/agent/run", { method: "POST" }))
+    expect(res.status).toBe(410)
+    expect(runAgentOnServer).not.toHaveBeenCalled()
   })
 
   it("returns agent result on success", async () => {

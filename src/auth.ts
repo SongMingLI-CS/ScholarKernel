@@ -1,97 +1,69 @@
-
-import { appPath } from "@/lib/app-path"
 import { PrismaAdapter } from "@auth/prisma-adapter"
-import bcrypt from "bcryptjs"
-import NextAuth from "next-auth"
+import NextAuth, { type NextAuthConfig } from "next-auth"
 import Credentials from "next-auth/providers/credentials"
 import GitHub from "next-auth/providers/github"
-
+import Google from "next-auth/providers/google"
+import { appPath } from "@/lib/app-path"
+import { resolveSafeCallbackPath } from "@/lib/api-fetch"
+import { authMode, loginProviders } from "@/lib/auth/config"
+import { authorizeCredentials, createOAuthUser } from "@/lib/auth/credentials"
 import { prisma } from "@/lib/prisma"
-import { isAuthEnabled, readAuthPassword, verifyPassword } from "@/lib/session-auth"
 
-const githubId = process.env.GITHUB_ID?.trim()
-const githubSecret = process.env.GITHUB_SECRET?.trim()
-const hasGitHub = Boolean(githubId && githubSecret)
-
-function readCredentialsUserId(): string {
-  const raw = process.env.AUTH_USER_ID
-  const trimmed = typeof raw === "string" ? raw.trim() : ""
-  return trimmed.length > 0 ? trimmed : "primary_user"
-}
-
-async function ensureCredentialsUser() {
-  const userId = readCredentialsUserId()
-  const password = readAuthPassword()
-  const passwordHash = password ? await bcrypt.hash(password, 12) : null
-
-  return prisma.user.upsert({
-    where: { id: userId },
-    create: {
-      id: userId,
-      name: "Admin",
-      email: process.env.AUTH_USER_EMAIL?.trim() || null,
-      passwordHash,
+const providers: NextAuthConfig["providers"] = [
+  Credentials({
+    credentials: {
+      email: { label: "Email", type: "email" },
+      password: { label: "Password", type: "password" },
     },
-    update: {
-      ...(passwordHash ? { passwordHash } : {}),
-    },
-  })
+    authorize: authorizeCredentials,
+  }),
+]
+
+for (const provider of loginProviders()) {
+  if (provider === "github") {
+    providers.push(GitHub({ clientId: process.env.GITHUB_ID!.trim(), clientSecret: process.env.GITHUB_SECRET!.trim() }))
+  } else if (provider === "google") {
+    providers.push(Google({ clientId: process.env.GOOGLE_ID!.trim(), clientSecret: process.env.GOOGLE_SECRET!.trim() }))
+  } else {
+    // Enterprises using SAML can expose their IdP through an OIDC federation broker.
+    providers.push({
+      id: "oidc", name: "Enterprise SSO", type: "oidc", issuer: process.env.OIDC_ISSUER!.trim(),
+      clientId: process.env.OIDC_CLIENT_ID!.trim(), clientSecret: process.env.OIDC_CLIENT_SECRET!.trim(),
+      checks: ["pkce", "state", "nonce"],
+    })
+  }
 }
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
-  adapter: PrismaAdapter(prisma),
+  adapter: { ...PrismaAdapter(prisma), createUser: createOAuthUser },
   basePath: appPath("/api/auth"),
-  secret:
-    process.env.AUTH_SECRET ??
-    process.env.NEXTAUTH_SECRET ??
-    process.env.AUTH_SESSION_SECRET ??
-    process.env.ENCRYPTION_SECRET,
+  secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SESSION_SECRET ?? process.env.ENCRYPTION_SECRET,
   session: { strategy: "jwt" },
-  pages: {
-    signIn: appPath("/"),
-  },
-  providers: [
-    ...(hasGitHub
-      ? [
-          GitHub({
-            clientId: githubId!,
-            clientSecret: githubSecret!,
-          }),
-        ]
-      : []),
-    Credentials({
-      id: "credentials",
-      name: "Credentials",
-      credentials: {
-        password: { label: "Password", type: "password" },
-      },
-      async authorize(credentials) {
-        if (!isAuthEnabled()) return null
-        const password = typeof credentials?.password === "string" ? credentials.password : ""
-        if (!password.trim() || !verifyPassword(password)) return null
-
-        const user = await ensureCredentialsUser()
-        return {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          image: user.image,
-        }
-      },
-    }),
-  ],
+  pages: { signIn: appPath("/login") },
+  providers,
   callbacks: {
     async jwt({ token, user }) {
       if (user?.id) {
-        token.sub = String(user.id)
+        token.sub = user.id
+        token.authMode = authMode()
+      } else {
+        if (!token.sub || (token.authMode && token.authMode !== authMode())) return null
+        // Reject all outstanding JWTs after erasure, including on other devices.
+        if (!await prisma.user.findUnique({ where: { id: token.sub }, select: { id: true } })) return null
       }
       return token
     },
-    async session({ session, token }) {
-      if (session.user && token.sub) {
-        session.user.id = String(token.sub)
-      }
+    session({ session, token }) {
+      if (session.user && token.sub) session.user.id = token.sub
       return session
+    },
+    redirect({ url, baseUrl }) {
+      return new URL(appPath(resolveSafeCallbackPath(url, baseUrl)), baseUrl).href
+    },
+  },
+  logger: {
+    error(error) {
+      if (error.name !== "CredentialsSignin") console.error("[auth]", error.name)
     },
   },
   trustHost: true,

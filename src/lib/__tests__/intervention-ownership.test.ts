@@ -25,14 +25,9 @@ const {
   waitForHumanIntervention,
 } = await import("@/lib/agent/human-intervention-gate")
 
+const approvals = vi.hoisted(() => ({ decideApproval: vi.fn(), getPendingApproval: vi.fn() }))
+vi.mock("@/lib/agent-intervention", () => approvals)
 const { POST, GET } = await import("@/app/api/agent/intervention/route")
-
-/**
- * 干预门是进程内的全局 Map，键为 sessionId。生产路径上 sessionId 就是 job.id
- * （`agent/jobs/route.ts` 里 `interventionSessionId: job.id`），而 job.id 会出现在
- * 会话列表、日志、URL 里 —— 它不是能力令牌。
- * 因此门必须记住「谁挂起的」，并在唤醒时核对「谁在唤醒」。
- */
 
 function post(body: unknown) {
   return POST(
@@ -127,7 +122,10 @@ describe("干预门的归属校验", () => {
     pending.catch(() => {})
 
     const res = await post({ sessionId: "job-of-carol", nodeId: "peer-r3", action: "approve" })
-    expect(res.status).toBe(403)
+    expect(res.status).toBe(404)
+    expect(approvals.decideApproval).toHaveBeenCalledWith(expect.objectContaining({
+      jobId: "job-of-carol", userId: "user-alice",
+    }))
     expect(getPendingIntervention("job-of-carol", "user-carol")?.nodeId).toBe("peer-r3")
   })
 
@@ -147,6 +145,7 @@ describe("干预门的归属校验", () => {
     expect(res.status).toBe(200)
     const body = (await res.json()) as { pending?: boolean; reason?: string; nodeId?: string }
     expect(body.pending).toBe(false)
+    expect(approvals.getPendingApproval).toHaveBeenCalledWith("job-of-dave", "user-alice")
     expect(body.reason).toBeUndefined()
     expect(body.nodeId).toBeUndefined()
   })

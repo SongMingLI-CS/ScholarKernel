@@ -10,7 +10,7 @@ import { isTerminalJobStatus, type JobEvent, type JobEventPayloads, type JobEven
 import type { JobStepUpdate } from "@/lib/agent/job-step-checkpoint"
 import { Prisma, type AgentJob, type AgentJobEvent } from "../../generated/prisma/client"
 
-const EXECUTION_WINDOW_MS = 10 * 60_000
+export const EXECUTION_WINDOW_MS = 10 * 60_000
 const readSize = 64
 type DurableEventType = Exclude<JobEventType, "heartbeat">
 type WorkConfig = Omit<JobSubmission, "userInput" | "provider">
@@ -41,7 +41,7 @@ async function lockBilling(tx: Prisma.TransactionClient, userId: string) {
 
 async function assertCanHold(tx: Prisma.TransactionClient, userId: string, billing: Awaited<ReturnType<typeof lockBilling>>, hold: number, now: Date) {
   const active = await tx.agentJob.aggregate({
-    where: { userId, status: { in: ["pending", "running"] }, executionDeadline: { gt: now } },
+    where: { userId, status: { in: ["pending", "running", "waiting_approval"] }, executionDeadline: { gt: now } },
     _sum: { quotaHoldTokens: true },
   })
   if (billing.tokenQuota - billing.tokenUsed - (active._sum.quotaHoldTokens ?? 0) < hold) {
@@ -52,7 +52,7 @@ async function assertCanHold(tx: Prisma.TransactionClient, userId: string, billi
 async function expireHostedReservations(userId: string) {
   if (!isHostedMode()) return
   const expired = await prisma.agentJob.findMany({
-    where: { userId, status: { in: ["pending", "running"] }, executionDeadline: { lte: new Date() } },
+    where: { userId, status: { in: ["pending", "running", "waiting_approval"] }, executionDeadline: { lte: new Date() } },
     select: { id: true, executionAttempt: true },
   })
   for (const job of expired) {
@@ -86,6 +86,10 @@ export async function submitAgentJob(userId: string, input: JobSubmission, idemp
     if (hosted) assertHostedBillingMode(billing)
     else await assertCanHold(tx, userId, billing, hold, now)
 
+    if (runConfig.projectId && !await tx.project.findFirst({
+      where: { id: runConfig.projectId, userId, organizationId: userId }, select: { id: true },
+    })) throw new AgentJobRequestError("Project not found", 404)
+
     if (runConfig.conversationId && runConfig.assistantMessageId) {
       const conversation = await tx.conversation.findFirst({
         where: { id: runConfig.conversationId, ...conversationOwnerWhere(userId) },
@@ -118,9 +122,9 @@ export async function submitAgentJob(userId: string, input: JobSubmission, idemp
   })
 }
 
-export async function claimAgentJob(id: string, executionAttempt?: number) {
+export async function claimAgentJob(id: string, executionAttempt?: number, eventSequence?: number) {
   const [claimed] = await prisma.agentJob.updateManyAndReturn({
-    where: { id, status: "pending", executionAttempt, executionDeadline: { gt: new Date() } },
+    where: { id, status: "pending", executionAttempt, eventSequence, executionDeadline: { gt: new Date() } },
     data: { status: "running" },
   })
   return claimed ?? null
@@ -318,18 +322,23 @@ export function finishAgentJob(id: string, result: JobResult, executionAttempt: 
 async function stopJob(id: string, message: string, condition: Prisma.AgentJobWhereInput, code?: "cancelled" | "replan") {
   const status = code === "cancelled" ? "cancelled" : "error"
   return prisma.$transaction(async (tx) => {
-    const where = { ...condition, id, executionDeadline: condition.executionDeadline ?? { not: null } }
+    const { status: requiredStatus, ...filter } = condition
+    const where = { ...filter, id, executionDeadline: condition.executionDeadline ?? { not: null } }
     const owner = await tx.agentJob.findFirst({ where, select: { userId: true, status: true } })
     if (!owner) return null
     if (isTerminalJobStatus(owner.status)) return { status: owner.status, event: null }
     if (owner.userId) await lockBillingAccount(tx, owner.userId)
     const updated = await tx.agentJob.updateMany({
-      where: { ...where, status: { in: ["pending", "running"] } },
+      where: { ...where, status: requiredStatus ?? { in: ["pending", "running", "waiting_approval"] } },
       data: { status, quotaHoldTokens: 0, error: message, errorMessage: message, eventSequence: { increment: 1 } },
     })
     const job = await tx.agentJob.findFirst({ where })
     if (!job) return null
     if (!updated.count) return { status: job.status, event: null }
+    await tx.humanIntervention.updateMany({
+      where: { jobId: id, attempt: job.executionAttempt, status: "pending" },
+      data: { status: "expired", resolvedAt: new Date() },
+    })
     if (job.userId) await settleRecordedJobUsage(tx, {
       userId: job.userId, jobId: id, executionAttempt: job.executionAttempt,
     }, message === "AgentJobTimedOut" ? "expired" : status)
@@ -351,7 +360,7 @@ async function stopJob(id: string, message: string, condition: Prisma.AgentJobWh
 }
 
 export function failStreamJob(id: string, message: string, executionAttempt: number, code?: "replan") {
-  return stopJob(id, message, { executionAttempt }, code)
+  return stopJob(id, message, { executionAttempt, status: "running" }, code)
 }
 
 export function cancelAgentJob(id: string, userId: string) {
