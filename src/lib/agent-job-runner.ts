@@ -6,7 +6,7 @@ import { runAgentOnServer } from "@/lib/agent-server-run"
 import { isHostedMode } from "@/lib/deployment-mode"
 import { WorkflowPlanParseError } from "@/lib/agent/planner"
 import { parsePeerReviewCheckpoint } from "@/lib/agent/peer-review-checkpoint"
-import { claimAgentJob, failStreamJob, finishAgentJob, getStreamJobStatus, readAgentJobSteps, upsertJobStepWithVersion, writeJobEvent } from "@/lib/agent-job-store"
+import { claimAgentJob, failStreamJob, finishAgentJob, getStreamJobStatus, readAgentJobSteps, stageAgentJobResult, upsertJobStepWithVersion, writeJobEvent } from "@/lib/agent-job-store"
 import { jobEventBus } from "@/lib/job-event-bus"
 import type { AgentExecutorDeps, AgentExecutorHooks } from "@/lib/agent/executor-types"
 import type { JobEventPayloads, JobSubmission } from "@/lib/agent-job-protocol"
@@ -35,11 +35,24 @@ async function storedRuntimeKeys(userId: string): Promise<AgentExecutorDeps["run
 
 type ProgressEvent = Exclude<keyof JobEventPayloads, "done" | "error" | "heartbeat">
 
+// This retry loop is deliberately restricted to idempotent database commits.
+// The provider, tool execution and client notifications are never retried here.
+async function retryCommit<T>(work: () => Promise<T>) {
+  for (let retry = 0; ; retry++) {
+    try { return await work() }
+    catch {
+      if (retry >= 2) throw new Error("AgentJobFinalizationDeferred")
+      await new Promise(resolve => setTimeout(resolve, 50 * 2 ** retry))
+    }
+  }
+}
+
 export async function executeAgentJob(id: string, requestedAttempt?: number, eventSequence?: number, generation = 0) {
   let stopMonitor: (() => void) | undefined
   let flushDeltas: (() => void) | undefined
   let job: AgentJob | null = null
   let writes = Promise.resolve()
+  let finalizing = false
   const bus = jobEventBus()
 
   try {
@@ -59,6 +72,17 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       const current = await getStreamJobStatus(id)
       return current?.status === "running" && current.executionAttempt === attempt && current.workerGeneration === generation
     }, active)
+    const publishStagedResult = async () => {
+      const done = await retryCommit(() => finishAgentJob(id, null, attempt, generation))
+      // The event already exists in PostgreSQL. A Redis notification is only
+      // a fast path and must never change the outcome of the completed job.
+      if (done) await bus.publish(id, done).catch(() => console.warn("[agent job] event notification deferred"))
+    }
+    if (job.pendingResult !== null) {
+      finalizing = true
+      await publishStagedResult()
+      return
+    }
     const run = job.runConfig as Omit<JobSubmission, "userInput" | "provider">
     const provider = job.provider as JobSubmission["provider"]
     const organizationId = job.organizationId ?? job.userId
@@ -176,14 +200,22 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
         },
       },
     }, hooks)
-    if (directSoFar) await push("stream_complete", { direct: true })
+    const safe = redact(result)
+    finalizing = true
+    if (directSoFar) void push("stream_complete", { direct: true })
     delta.flush()
-    await writes
-    signal.throwIfAborted()
-    const done = await finishAgentJob(id, redact(result), attempt, generation)
-    if (!done) throw new Error("AgentJobAttemptEnded")
-    await bus.publish(id, done)
+    // A missing progress frame cannot invalidate a complete answer. The DB
+    // ownership checks below still honor cancellation, takeover and timeout.
+    await writes.catch(() => console.warn("[agent job] progress write incomplete"))
+    if (await retryCommit(() => stageAgentJobResult(id, safe, attempt, generation))) {
+      await publishStagedResult()
+    }
   } catch (error) {
+    if (finalizing) {
+      // Never convert a possibly committed success into a failure/refund.
+      // Stop renewing; the existing lease sweeper will resume settlement.
+      throw new Error("AgentJobFinalizationDeferred")
+    }
     // Flush earlier events before appending the terminal event.
     flushDeltas?.()
     try {

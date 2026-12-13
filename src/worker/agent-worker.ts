@@ -36,13 +36,22 @@ export async function reconcileJobs(userId?: string) {
     ORDER BY "executionDeadline", id LIMIT 100
   `
   // Settle expired holds first; a hard timeout must never acquire a new lease.
-  for (const { id } of expired) await getStreamJobStatus(id)
+  // A single unavailable ledger / job must not starve unrelated tenants or
+  // the pending dispatch pass. Failed rows remain eligible on the next sweep.
+  let deferred = 0
+  for (const { id } of expired) {
+    try { await getStreamJobStatus(id) } catch { deferred++ }
+  }
   const abandoned = await prisma.$queryRaw<{ id: string; executionAttempt: number; workerGeneration: number }[]>`
     SELECT id, "executionAttempt", "workerGeneration" FROM sk_agent_queue
     WHERE status = 'running' AND "workerLeaseUntil" <= ${now} AND "executionDeadline" > ${now} ${filter}
     ORDER BY "workerLeaseUntil", id LIMIT 100
   `
-  for (const job of abandoned) await requeueAbandonedJob(job.id, job.executionAttempt, job.workerGeneration)
+  for (const job of abandoned) {
+    try { await requeueAbandonedJob(job.id, job.executionAttempt, job.workerGeneration) }
+    catch { deferred++ }
+  }
+  if (deferred) console.warn("[agent worker] job recoveries deferred", deferred)
 
   // A fresh generation also changes the BullMQ ID, bypassing any stranded
   // Redis lock. Duplicate/stale deliveries are harmless at claim time.

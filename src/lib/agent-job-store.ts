@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { withJobScope, withPersonalOrganization } from "@/lib/auth/tenant"
 import { lockWorkerLease } from "@/lib/agent-job-lease"
+import { recordSettlement } from "@/lib/ops/observability"
 import { conversationOwnerWhere, DEFAULT_USER_ID } from "@/lib/auth-user"
 import { QuotaExceededError } from "@/lib/billing/quota-gate"
 import { REASONING_MIN_OUTPUT_TOKENS } from "@/lib/agent/llm-utils"
@@ -146,7 +147,7 @@ export async function resumeAgentJob(id: string, userId: string) {
       data: {
         status: "pending", executionAttempt: { increment: 1 }, workerGeneration: 0, attemptStartSequence: job.eventSequence,
         quotaHoldTokens: hosted ? 0 : hold, executionDeadline: new Date(now.getTime() + EXECUTION_WINDOW_MS),
-        error: null, errorMessage: null, errorStack: null,
+        error: null, errorMessage: null, errorStack: null, pendingResult: Prisma.DbNull,
       },
     })
     if (!resumed) throw new AgentJobRequestError("Agent job is not resumable", 409)
@@ -171,7 +172,7 @@ export async function upsertJobStepWithVersion(
   jobId: string, attempt: number, expectedVersion: number | null, step: JobStepUpdate, workerGeneration = 0,
 ) {
   return withJobScope(jobId, undefined, async tx => {
-    if (!await lockWorkerLease(tx, jobId, attempt, workerGeneration, true)) return null
+    if (!await lockWorkerLease(tx, jobId, attempt, workerGeneration, "step")) return null
 
     const where = { jobId, stepKey: step.stepKey }
     const now = new Date()
@@ -254,6 +255,7 @@ export function writeJobEvent<Type extends Exclude<DurableEventType, "done" | "e
       WHERE id = ${id} AND status = 'running' AND "executionAttempt" = ${executionAttempt}
         AND "workerGeneration" = ${workerGeneration} AND "workerLeaseUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         AND "executionDeadline" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "pendingResult" IS NULL
       RETURNING "eventSequence"
     `
     return job ? appendEvent(tx, id, job.eventSequence, type, payload) : null
@@ -272,18 +274,49 @@ async function messageTarget(tx: Prisma.TransactionClient, job: AgentJob) {
   })
 }
 
-export function finishAgentJob(id: string, result: JobResult, executionAttempt: number, workerGeneration = 0) {
+/**
+ * Store only the redacted model output, not a public result or a terminal
+ * event. Repeating an ambiguous commit is safe: the first staged value wins
+ * and lease takeover retains it within this billing attempt.
+ */
+export function stageAgentJobResult(id: string, result: JobResult, executionAttempt: number, workerGeneration = 0) {
+  const payload = JSON.stringify({ final: result.final, nodes: result.nodes, sources: result.sources })
   return withJobScope(id, undefined, async tx => {
+    const count = await tx.$executeRaw`
+      UPDATE "AgentJob" SET "pendingResult" = COALESCE("pendingResult", ${payload}::jsonb),
+        "updatedAt" = clock_timestamp() AT TIME ZONE 'UTC'
+      WHERE id = ${id} AND status = 'running' AND "executionAttempt" = ${executionAttempt}
+        AND "workerGeneration" = ${workerGeneration} AND "workerLeaseUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND "executionDeadline" > (clock_timestamp() AT TIME ZONE 'UTC')
+    `
+    return count === 1
+  })
+}
+
+function reportSettlement(outcome: Parameters<typeof recordSettlement>[0]) {
+  // Metrics are best effort, strictly after commit, and never part of billing.
+  try { recordSettlement(outcome) } catch { console.warn("[agent job] settlement metric unavailable") }
+}
+
+// The worker passes null: only a durable handoff may be published. Direct
+// store callers can still submit an atomic result without the two-step runner.
+export async function finishAgentJob(id: string, direct: JobResult | null, executionAttempt: number, workerGeneration = 0) {
+  const done = await withJobScope(id, undefined, async tx => {
     const owner = await tx.agentJob.findFirst({ where: { id, executionAttempt, status: "running" }, select: { userId: true } })
     if (!owner) return null
     if (owner.userId) await lockBillingAccount(tx, owner.userId)
-    if (!await lockWorkerLease(tx, id, executionAttempt, workerGeneration)) return null
-    const updated = await tx.agentJob.updateMany({
-      where: { id, executionAttempt, workerGeneration, status: "running" },
-      data: { status: "done", workerLeaseUntil: null, quotaHoldTokens: 0, eventSequence: { increment: 1 } },
-    })
-    if (!updated.count) return null
+    if (!await lockWorkerLease(tx, id, executionAttempt, workerGeneration, "finalize")) return null
     const job = await tx.agentJob.findUniqueOrThrow({ where: { id } })
+    const result = (job.pendingResult as JobResult | null) ?? direct
+    if (!result) return null
+    const published = await tx.agentJob.update({
+      where: { id, executionAttempt, workerGeneration, status: "running" },
+      data: {
+        status: "done", pendingResult: Prisma.DbNull, workerLeaseUntil: null,
+        quotaHoldTokens: 0, eventSequence: { increment: 1 },
+      },
+      select: { eventSequence: true },
+    })
     if (job.userId) await settleRecordedJobUsage(tx, { userId: job.userId, jobId: id, executionAttempt }, "done")
     const config = job.runConfig as WorkConfig | null
     const target = await messageTarget(tx, job)
@@ -315,13 +348,15 @@ export function finishAgentJob(id: string, result: JobResult, executionAttempt: 
       result: toJson(payload),
       checkpoint: toJson({ ...(job.checkpoint as object | null), phase: "done", nodes: result.nodes, sources: result.sources }),
     } })
-    return appendEvent(tx, id, job.eventSequence, "done", payload)
+    return appendEvent(tx, id, published.eventSequence, "done", payload)
   })
+  if (done) reportSettlement("completed")
+  return done
 }
 
 async function stopJob(id: string, message: string, condition: Prisma.AgentJobWhereInput, code?: "cancelled" | "replan") {
   const status = code === "cancelled" ? "cancelled" : "error"
-  return withJobScope(id, typeof condition.userId === "string" ? condition.userId : undefined, async tx => {
+  const stopped = await withJobScope(id, typeof condition.userId === "string" ? condition.userId : undefined, async tx => {
     const { status: requiredStatus, ...filter } = condition
     const where = { ...filter, id, executionDeadline: condition.executionDeadline ?? { not: null } }
     const owner = await tx.agentJob.findFirst({ where, select: { userId: true, status: true } })
@@ -332,7 +367,7 @@ async function stopJob(id: string, message: string, condition: Prisma.AgentJobWh
       && !await lockWorkerLease(tx, id, condition.executionAttempt, condition.workerGeneration)) return null
     const updated = await tx.agentJob.updateMany({
       where: { ...where, status: requiredStatus ?? { in: ["pending", "running", "waiting_approval"] } },
-      data: { status, workerLeaseUntil: null, quotaHoldTokens: 0, error: message, errorMessage: message, eventSequence: { increment: 1 } },
+      data: { status, pendingResult: Prisma.DbNull, workerLeaseUntil: null, quotaHoldTokens: 0, error: message, errorMessage: message, eventSequence: { increment: 1 } },
     })
     const job = await tx.agentJob.findFirst({ where })
     if (!job) return null
@@ -359,6 +394,10 @@ async function stopJob(id: string, message: string, condition: Prisma.AgentJobWh
     const event = await appendEvent(tx, id, job.eventSequence, "error", { message, code, displayContent })
     return { status: job.status, event }
   })
+  if (stopped?.event) {
+    reportSettlement(code === "cancelled" ? "cancelled" : message === "AgentJobTimedOut" ? "expired" : "failed")
+  }
+  return stopped
 }
 
 export function failStreamJob(id: string, message: string, executionAttempt: number, code?: "replan", workerGeneration = 0) {

@@ -240,5 +240,7 @@ export async function updateAgentJobWorkflowTopology(
 }
 
 export async function getAgentJobForUser(id: string, userId: string) {
-  return withPersonalOrganization(userId, tx => tx.agentJob.findFirst({ where: { id, userId } }))
+  return withPersonalOrganization(userId, tx => tx.agentJob.findFirst({
+    where: { id, userId }, omit: { pendingResult: true },
+  }))
 }

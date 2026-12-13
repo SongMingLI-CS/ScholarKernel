@@ -211,7 +211,17 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
     await runAsWorker(async () => {
       const background = await import("@/lib/agent-job-store")
       expect(await background.claimAgentJob(job.id)).toMatchObject({ status: "running" })
-      const done = await background.finishAgentJob(job.id, { final: "done", nodes: [], sources: [] }, 1)
+      expect(await background.stageAgentJobResult(job.id, { final: "done", nodes: [], sources: [] }, 1)).toBe(true)
+    })
+    const { getAgentJobForUser } = await import("@/lib/agent-jobs")
+    const beforeCommit = await getAgentJobForUser(job.id, a)
+    expect(beforeCommit).toMatchObject({ status: "running", result: null })
+    expect(beforeCommit).not.toHaveProperty("pendingResult")
+    expect(await getAgentJobForUser(job.id, b)).toBeNull()
+    expect(await store.readJobEvents(job.id, 0, a)).toEqual([])
+    await runAsWorker(async () => {
+      const background = await import("@/lib/agent-job-store")
+      const done = await background.finishAgentJob(job.id, null, 1)
       expect(done?.type).toBe("done")
     })
     expect(await store.readJobEvents(job.id, 0, a)).toMatchObject([{ type: "done" }])

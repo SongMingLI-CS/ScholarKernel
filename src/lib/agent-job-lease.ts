@@ -51,14 +51,15 @@ export function requeueAbandonedJob(id: string, attempt: number, generation: num
 // Acquire after the billing lock where applicable. No other generation may
 // commit while we persist a terminal result, an approval, or a step.
 export async function lockWorkerLease(
-  tx: Prisma.TransactionClient, id: string, attempt: number, generation: number, shared = false,
+  tx: Prisma.TransactionClient, id: string, attempt: number, generation: number, mode: "write" | "step" | "finalize" = "write",
 ) {
   const [job] = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT id FROM "AgentJob"
     WHERE id = ${id} AND status = 'running' AND "executionAttempt" = ${attempt}
       AND "workerGeneration" = ${generation} AND "workerLeaseUntil" > ${now}
       AND "executionDeadline" > ${now}
-    ${shared ? Prisma.sql`FOR SHARE` : Prisma.sql`FOR UPDATE`}
+    ${mode === "finalize" ? Prisma.empty : Prisma.sql`AND "pendingResult" IS NULL`}
+    ${mode === "step" ? Prisma.sql`FOR SHARE` : Prisma.sql`FOR UPDATE`}
   `
   return Boolean(job)
 }
