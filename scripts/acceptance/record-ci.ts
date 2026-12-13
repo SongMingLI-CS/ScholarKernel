@@ -7,12 +7,16 @@ import { summarizeTests } from "./summarize"
 
 // Runs only after all required CI steps succeeded. Keep detailed Vitest output out of artifacts.
 try {
+  const local = process.argv[2] === "--local"
+  if (process.argv.length !== (local ? 3 : 2)) throw new Error("Unknown option")
   const env = z.object({
     RUNNER_TEMP: z.string().min(1), RESTRICTED_SUITES: z.string().trim().min(1),
+  }).parse(process.env)
+  const github = local ? null : z.object({
     GITHUB_RUN_ID: z.string().regex(/^[1-9]\d*$/), GITHUB_ACTIONS: z.literal("true"), GITHUB_SHA: z.string(),
   }).parse(process.env)
   const plan = currentPlan()
-  if (plan.revision !== env.GITHUB_SHA || !statSync(".next/standalone/server.js").isFile()) {
+  if ((github && plan.revision !== github.GITHUB_SHA) || !statSync(".next/standalone/server.js").isFile()) {
     throw new Error("Build mismatch")
   }
   const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"))
@@ -29,18 +33,18 @@ try {
   const retrieval = z.object({
     suite: z.literal("Bilingual retrieval regression"), offline: z.literal(true), passed: z.literal(true),
     groups: z.array(z.object({
-      language: z.enum(["zh", "en"]), queries: z.number().int().min(8), passed: z.literal(true),
+      language: z.enum(["zh", "en"]), queries: z.number().int().min(8), missed: z.literal(0), passed: z.literal(true),
       recallAt5: z.number().min(0.9).max(1), ndcgAt5: z.number().min(0.8).max(1), mrr: z.number().min(0.8).max(1),
     })).length(2),
   }).parse(json("evals/reports/retrieval-quality.json"))
   if (new Set(retrieval.groups.map(g => g.language)).size !== 2) throw new Error("Missing language")
   const ci = {
-    schema: "scholarkernel.ci/v1", source: "github-actions", run: env.GITHUB_RUN_ID,
+    schema: "scholarkernel.ci/v1", source: github ? "github-actions" : "local", run: github?.GITHUB_RUN_ID ?? null,
     revision: plan.revision, releaseId: plan.releaseId, completedAt: new Date().toISOString(),
     files: all.length, ordinary, restricted, academic: academic.cases,
-    checks: { lint: true, types: true, build: true, migrations: true, retrieval: true },
+    checks: { lint: !!github, types: !!github, build: true, migrations: !!github, retrieval: true },
   }
-  writeFileSync(resolve(env.RUNNER_TEMP, "ci.json"), JSON.stringify(ci, null, 2) + "\n", { flag: "wx" })
+  writeFileSync(resolve(env.RUNNER_TEMP, local ? "local.json" : "ci.json"), JSON.stringify(ci, null, 2) + "\n", { flag: "wx" })
 } catch {
   console.error("Cannot issue CI evidence: check workflow context, suite coverage, offline reports and build.")
   process.exitCode = 1
