@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { Prisma, type LibraryDocument } from "../../../generated/prisma/client"
 import { withOrganization } from "@/lib/auth/rbac"
 import { projectProvidersAllowed } from "@/lib/retrieval/project-policy"
-import { searchTerms } from "@/lib/retrieval/hybrid-search"
+import { searchTerms } from "@/lib/retrieval/lexical-text"
 import type { extractLibraryDocument } from "./library-layout"
 
 export type DocumentTask = { id: string; userId: string; ingestGeneration: number }
@@ -112,10 +112,11 @@ export function publishDocument(task: DocumentTask, version: string, hashes: str
   return withOrganization(task.userId, task.userId, "write", async tx => {
     if (!await lockLease(tx, task)) return false
     await tx.documentChunk.deleteMany({ where: { documentId: task.id } })
+    const titleTerms = searchTerms(metadata.title)
     for (let start = 0; start < chunks.length; start += 200) {
       const batch = chunks.slice(start, start + 200).map((chunk, i) => ({
         ...chunk, ordinal: start + i, id: randomUUID(), hash: hashes[start + i],
-        terms: searchTerms(metadata.title + " " + chunk.text).join(" "),
+        terms: [...titleTerms, ...searchTerms(chunk.text)].join(" "),
       }))
       const count = await tx.$executeRaw`
         INSERT INTO "DocumentChunk" (id, "documentId", ordinal, text, page, bbox, "sectionTitle", embedding, tsv)

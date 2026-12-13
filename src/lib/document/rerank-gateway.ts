@@ -1,3 +1,4 @@
+import { lexicalText } from "@/lib/retrieval/lexical-text"
 import type { AcademicSearchHit } from "@/lib/tools/search-tool"
 
 export const RETRIEVAL_RECALL_TOP_K = 28
@@ -22,9 +23,9 @@ function safeEnv(name: string): string {
  * CJK 连续段（含假名）。中文/日文没有词间空格，按空白切词会把整句变成**一个** token，
  * 查询与文档几乎永不相等，词项重排直接失效。
  */
-const CJK_RUN = "\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\u3040-\\u30ff"
-const CJK_SPLIT_RE = new RegExp(`([${CJK_RUN}]+)`)
-const CJK_ONLY_RE = new RegExp(`^[${CJK_RUN}]+$`)
+const CJK_RUN = "\\p{Script=Han}\\u3040-\\u30ff"
+const CJK_SPLIT_RE = new RegExp(`([${CJK_RUN}]+)`, "u")
+const CJK_ONLY_RE = new RegExp(`^[${CJK_RUN}]+$`, "u")
 
 /**
  * 中文没有空格，用**二元组（bigram）**近似切词：`深度学习` -> `深度 / 度学 / 学习`。
@@ -39,7 +40,7 @@ function cjkBigrams(run: string): string[] {
 }
 
 function tokenize(text: string): string[] {
-  const lowered = text.toLowerCase()
+  const lowered = lexicalText(text)
   const out: string[] = []
   // 先把 CJK 段与其余部分切开，各走各的规则
   for (const part of lowered.split(CJK_SPLIT_RE)) {

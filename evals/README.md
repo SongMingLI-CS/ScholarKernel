@@ -58,3 +58,18 @@ node --import tsx evals/papers.ts "$papers"
 - 通过 OTLP 查看 `retrieval.hybrid` 的 `retrieval.mode`、`retrieval.fallback_reason`、候选数和结果数，按 `retrieval.embedding`、`retrieval.db`、`retrieval.rerank` 区分耗时。上下文预算见 `agent.run` 的 `retrieval.evidence_papers`、`retrieval.evidence_chars` 和 `retrieval.estimated_tokens`。不将原文、问题或凭据写进这些属性。
 - 在已启用 pgvector、已迁移的本机**一次性测试库**，以测试库属主设置 `DATABASE_URL`（回环地址、数据库名含 test）、`SCHOLAR_TEST_JOB_DB=1`。执行 `npm test -- src/lib/__tests__/project-rag-postgres.test.ts` 验证版本隔离、FTS 兜底和 70 篇合成语料上的中英首条命中。它不代表真实论文召回率。
 - 同一测试环境运行 `node --import tsx evals/retrieval-plan.ts`，脚本仅使用事务内临时表；8,192 个合成片段，每个测试租户可见 2,048 个。比较先排名与先限量两种语义子查询，在两个租户、两个查询、三个 K 下逐项要求 ID 与名次一致，输出 EXPLAIN ANALYZE 计划节点和第 50 百分位耗时（最近秩）。该试验不包含网络、鉴权、FTS 和重排。建了 HNSW 并不意味着优化器一定选用它；不要将本地子查询结果当作生产 P95。
+
+## 双语离线检索质量门禁
+
+运行 `node --import tsx evals/retrieval-quality.ts`（或 `npm run eval:retrieval`）。结果写入 `evals/reports/retrieval-quality.json`。这项门禁不联网，固定使用本地哈希向量和词项精排，不使用外部密钥。
+
+- 44 条自编合成片段，中文、英文各 8 个问题。每题各有一个直接答案（相关度 2）和一项补充材料（相关度 1），其余按不相关处理。包含同标题、相近主题和中文 PDF 拆字等回归。候选按文本排序，标签和文档 ID 不传给打分函数。
+- 两路召回分别取本地向量点积与词项打分前 40，复用项目的 RRF 合并、项目精排与上下文截取，再对前 5 项按问题求平均。词项召回是内存代理，不等于 PostgreSQL 的全文排序；真实 SQL、版本隔离和跨租户检查由独立数据库测试覆盖。
+- 每种语言至少 8 题，Recall@5 ≥ 0.90、nDCG@5 ≥ 0.80、MRR@5 ≥ 0.80，且不得有题目完全漏检。Recall 按两篇相关文献计，nDCG 使用指数增益与对数折扣，MRR 取首个相关结果的倒数排名。任一组不合格就非零退出。该结果不能代替真实语料、人工引文审阅或线上模型评测。
+- 词法处理会合并相邻汉字之间的 PDF 分隔空格，不修改原文、页码、引用偏移和已发布的 V1 向量。旧全文索引需要重新入库后才能获得相同的拆字修复。
+
+## 项目数据的第三方接口范围
+
+配置公共搜索使用的 Cohere 或 HTTP 精排密钥不会自动授权项目片段外发。项目默认使用本地词项精排。只有明确设置 `PROJECT_RERANK_PROVIDER=cohere` 或 `bge-http` 才调用选定的一家，失败回退本地；不向另一家重发，也不附内部预览链接。项目身份以文档 ID 为准，同标题版本独立保留。缺少当前版本索引时跳过远端查询向量调用。
+
+组织的非空 `allowedProviders` 目前只枚举大模型，不能授权其他项目数据接口，因此项目入库和检索在这种策略下使用本地解析和独立标记的本地向量，不做外部题录补全、向量化或精排。策略切换后，旧向量仅在指纹一致时参与召回；其他文档仍可全文检索。空列表按部署方的显式配置执行。这里的限制只针对项目解析和检索，不等于关闭 Agent 生成、公共检索、存储等其他服务。

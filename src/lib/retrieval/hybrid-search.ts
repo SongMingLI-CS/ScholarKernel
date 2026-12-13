@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto"
 import { Prisma } from "../../../generated/prisma/client"
 import { configuredProjectReranker, projectProvidersAllowed, type ProjectReranker } from "./project-policy"
+import { searchTerms } from "./lexical-text"
+export { searchTerms } from "./lexical-text"
 import { embeddingVersion } from "./embedding-version"
 import { appPath } from "@/lib/app-path"
 import { rerankAcademicHits } from "@/lib/document/rerank-gateway"
@@ -15,7 +17,8 @@ export function reciprocalRankFusion(lists: string[][]) {
   return Array.from(scores.keys()).sort((a, b) => scores.get(b)! - scores.get(a)!)
 }
 
-export function searchTerms(text: string) {
+// Frozen tokenization for already published signed-feature-hashing-v1 vectors.
+function featureTermsV1(text: string) {
   const segments = text.normalize("NFKC").toLowerCase().match(/[\p{Script=Han}]+|[\p{L}\p{N}]+/gu) ?? []
   return segments.flatMap(segment => {
     if (!/\p{Script=Han}/u.test(segment) || segment.length < 2) return [segment.slice(0, 120)]
@@ -26,7 +29,7 @@ export function searchTerms(text: string) {
 // Offline deployments use signed feature hashing. Both ingestion and query use the same vector space.
 export function localEmbedding(text: string): number[] {
   const vector: number[] = Array(1536).fill(0)
-  for (const term of searchTerms(text)) {
+  for (const term of featureTermsV1(text)) {
     const digest = createHash("sha256").update(term).digest()
     vector[digest.readUInt32BE() % vector.length] += (digest[4] & 1) ? 1 : -1
   }
