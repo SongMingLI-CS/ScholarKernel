@@ -6,9 +6,9 @@ ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网�
 
 ## 部署与升级
 
-需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。升级前先备份数据库、对象存储和密钥版本，按[任务与协作恢复说明](RELIABILITY.md)排空旧 Worker。不要跨 PostgreSQL 大版本挂载数据卷。下面的命令配合[部署与恢复手册](docs/operations.md)使用。
+需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。升级前先备份数据库、对象存储和密钥版本，按[任务与协作恢复说明](RELIABILITY.md)排空旧 Agent、文献 Worker 和协作进程。旧文献消费者没有代次检查，不要与新版同时消费同一队列。不要跨 PostgreSQL 大版本挂载数据卷。下面的命令配合[部署与恢复手册](docs/operations.md)使用。
 
-生产配置分三份，指向同一个数据库：`MIGRATION_DATABASE_URL` 使用迁移所有者直连，`DATABASE_URL` 使用 Web / 协作角色，`WORKER_DATABASE_URL` 使用 Worker / 维护角色。先由管理员创建两个无特权 LOGIN。迁移后、开放流量前用所有者执行[分权脚本](scripts/provision-roles.sql)；每次升级复查授权。不要把含全部密钥和所有者凭据的环境文件带到自建的运行时进程。
+生产配置分三份，指向同一个数据库：`MIGRATION_DATABASE_URL` 使用迁移所有者直连，`DATABASE_URL` 使用 Web / 协作角色，`WORKER_DATABASE_URL` 使用 Worker / 维护角色。先由管理员创建两个无特权 LOGIN。迁移后、开放流量前用所有者执行[分权脚本](scripts/provision-roles.sql)；已有账号升级也要重跑授权脚本，新增文献检查点表和协作鉴权函数不继承此前的授权。生产进程启动时会核验实际连接角色与关键表权限，发现缺少授权、运行角色错配或残留管理连接串时拒绝启动。不要把含全部密钥和所有者凭据的环境文件带到自建的运行时进程。
 
 ```bash
 cp -n .env.example .env  # 已有配置时保留原文件
@@ -31,7 +31,10 @@ docker compose ps -a
 docker compose --profile collaboration up -d --no-deps --build collaboration
 ```
 
-仅当 `migrate` 和授权步骤均成功后才启动 Web 和 Worker。默认 Web 绑定 `127.0.0.1:3001`，Redis 开启 AOF 和 noeviction。按需用 `docker compose up -d --scale worker=2` 扩容。探针为 `/api/health/live` 和 `/api/health/ready`，后者检查 PostgreSQL 及已配置的 Redis，不可用时返回 503。限制数据库、Redis 和容器端口仅供内网使用。
+仅当 `migrate` 和授权步骤均成功后才启动 Web 和 Worker。默认 Web 绑定 `127.0.0.1:3001`，Redis 开启 AOF 和 noeviction。按需用 `docker compose up -d --scale worker=2` 扩容。限制数据库、Redis 和容器端口仅供内网使用。
+
+- Web：`/api/health/live` 用于存活检查，`/api/health/ready` 用于流量就绪检查。生产模式要求通过实际数据库角色校验并能访问 Redis。
+- 消费者：独立检查 `/api/health/worker`。没有有效心跳、共享队列状态不可读或可执行积压超过阈值时返回 503。此时不强制 Web 下线，用户仍可访问其他可用功能。使用 `npm run ops:worker-health` 查看活跃实例数、最老可执行任务等待时间及超限标记。默认每 5 秒更新，心跳有效 20 秒；不是任务完成或零积压保证。部署与故障演练见[运维手册](docs/operations.md)。
 
 非 Compose 部署在独立迁移进程执行 `npm run db:migrate`，同时检查迁移 SQL 和 HNSW 索引状态。只在开发时回退到 `DIRECT_URL` 或 `DATABASE_URL`。Web、Worker 各自只接收本角色的 `DATABASE_URL`。每个进程的池上限 `DATABASE_POOL_MAX=5`，空闲和建连超时分别为 `DATABASE_POOL_IDLE_MS=30000`、`DATABASE_POOL_TIMEOUT_MS=5000`。按副本总数为数据库预留连接。PG 扩展、全文索引、触发器、RLS 均在迁移中。Prisma 无法表示向量余弦 HNSW，检查自动生成的 SQL 并保留 `DocumentChunk_embedding_idx`，不要用 `db push` 替代迁移。
 
@@ -63,7 +66,7 @@ npm run eval
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 SCHOLAR_TEST_LIBRARY=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
 ```
 
-GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行 `src/lib/auth/__tests__/tenant-roles-postgres.test.ts`。手动复测见[租户隔离说明](docs/tenant-isolation.md)。
+GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行租户边界、运行身份、协作撤权三组测试。完整文件列表见 [CI](.github/workflows/ci.yml) 的 `RESTRICTED_SUITES`，手动复测见[租户隔离说明](docs/tenant-isolation.md)。
 
 [外部服务预检与联调](docs/external-integrations.md)列出各服务的实际验收项。例如 `node --import tsx scripts/check-integrations.ts --require=github,s3,models` 只检查配置，不发起登录、计费或推理请求。
 
@@ -79,7 +82,7 @@ CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证
 
 公开部署使用 HTTPS，入口覆盖不可信的 Host 和转发头。设置独立的 `AUTH_SECRET`，会话兼容旧 `AUTH_SESSION_SECRET`。按需配置 `GITHUB_ID + GITHUB_SECRET`、`GOOGLE_ID + GOOGLE_SECRET` 或 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`。回调地址使用 `AUTH_URL` 加 `/callback/github`、`/callback/google` 或 `/callback/oidc`。SAML 需经 OIDC 联邦网关。Hosted 下可设正整数 `HOSTED_SIGNUP_GRANT_MICRO_USD`，与创建用户同事务发放一次。
 
-`TRUSTED_PROXY_HOPS=0` 忽略转发头，所有未知 IP 共用限额。可信代理固定追加来源地址且禁止绕过代理时，可设置 1–32，从 X-Forwarded-For 右侧计数。以 IP、账号、组织及登录邮箱分别限流。每分钟默认额度为 proxy 60、agent 180、parse 15、checkout 10、register 5、login 10，变量为大写组名加 `_RATE_LIMIT_PER_MIN`。超限返回 429 和 Retry-After、X-RateLimit-Limit、X-RateLimit-Remaining。未配置 `REDIS_URL` 或瞬断时记录告警并退回进程内有界滑窗，此时多副本不共享额度。
+`TRUSTED_PROXY_HOPS=0` 忽略转发头，所有未知 IP 共用限额。可信代理固定追加来源地址且禁止绕过代理时，可设置 1–32，从 X-Forwarded-For 右侧计数。以 IP、账号、组织及登录邮箱分别限流。每分钟默认额度为 proxy 60、agent 180、parse 15、checkout 10、register 5、login 10，变量为大写组名加 `_RATE_LIMIT_PER_MIN`。超限返回 429 和 Retry-After、X-RateLimit-Limit、X-RateLimit-Remaining。生产 Web 必须配置 `REDIS_URL`。运行时 Redis 不可用或共享额度无法确认时，受限接口返回 503 和 `Retry-After: 5`，不再按进程分别放行。只有非生产环境默认回退到进程内滑窗；预发布环境可设置 `RATE_LIMIT_REQUIRE_REDIS=1` 强制拒绝式降级。
 
 ## 数据隔离和密钥
 
@@ -96,9 +99,11 @@ Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机�
 ## 文献库、模型和观测
 
 - 对象存储使用 `S3_BUCKET` 和可选 S3/R2 端点。配置桶 CORS 仅允许应用域的 PUT、Content-Type 与 If-None-Match。上传签名有效 5 分钟，单文件最多 50 MiB。部署 HTTPS 时使用 HTTPS 对象端点。
-- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。切换嵌入模型后重建索引。精排使用 `RERANK_API_URL`。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，方法、数据集、指标和局限均摘录自召回片段，保留各自位置。未检出不等于论文未报告，请逐项返回原文核对。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。Web 与 Worker 须配置相同的向量端点、模型及 `EMBEDDING_MODEL_VERSION`；同名模型更换权重时更新该版本。仅匹配当前向量空间的片段参与向量排序。旧版未标记文献仍可按全文检索；重建相应索引前不使用其旧向量。精排使用 `RERANK_API_URL`。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，方法、数据集、指标和局限均摘录自召回片段，保留各自位置。未检出不等于论文未报告，请逐项返回原文核对。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- 文献导入先领取数据库租约，按输入内容和向量版本复用已提交的批次检查点；只在完整入库事务提交后开放新片段。硬中断后可以换代接管；正在进行但尚未写入检查点的请求可能重复调用。详见[文献导入与恢复](docs/document-ingestion.md)。
+- 项目问答跳过纯问候等无需检索的轮次，常规问题最多取 8 篇，比较和综述最多取 16 篇；实际证据同时受 6,000 个 UTF-16 码元及约 3,072 个估算 token 限制，这不是计费口径。向量服务故障时可降级为全文检索；用户取消、权限和数据库错误不能当作供应商降级。详见[质量验证](evals/README.md)。
 - `LLM_MODEL_ROUTES` 是按角色列出候选模型的 JSON。配置 planner、query_rewrite、reasoning、peer_review、direct_chat，主凭据用对应 `_API_KEY`，路由可用 `_API_KEYS` 逗号列表轮询。429、5xx 在流建立前可切换备选，熔断状态按进程维护。
-- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。文档通过 PostgreSQL 中的 Yjs 快照跨副本同步；光标和在线状态仍仅在单个进程内广播。部署及恢复边界见 [RELIABILITY.md](RELIABILITY.md)。
+- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。文档通过 PostgreSQL 中的 Yjs 快照跨副本同步；光标和在线状态仍仅在单个进程内广播。批量校验当前房间成员，数据库提交后的通知仅用于触发复核，断开通知时仍会轮询。见[协作鉴权](docs/collaboration-authorization.md)和[恢复边界](RELIABILITY.md)。
 
 ## 技术栈
 
