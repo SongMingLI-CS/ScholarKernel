@@ -13,7 +13,7 @@ node --import tsx scripts/check-integrations.ts
 # 推荐在发布流水线显式列出该部署必需的外部能力
 node --import tsx scripts/check-integrations.ts --require=github,s3,models,layout,otlp
 
-# 仅适用于确实需要全部 12 组外部能力的部署
+# 仅适用于确实需要全部 13 组外部能力的部署
 node --import tsx scripts/check-integrations.ts --all
 ```
 
@@ -30,10 +30,11 @@ node --import tsx scripts/check-integrations.ts --all
 | `s3` | 桶名；AWS 使用实际区域，R2 使用兼容端点。若显式指定 S3 凭据，必须同时给出两项；否则保留 AWS SDK 默认链。 | 用无敏感内容的小 PDF，在浏览器验证 CORS、签名 PUT、Content-Type/Length、If-None-Match、5 分钟有效期，以及 Worker 下载、解析和删除。 |
 | `kms` | 生产需加密主密钥（兼容旧变量）；远端另选 aws、gcp 或 vault 并提供相应的密钥标识、区域或凭据。 | 用随机数据密钥做包裹与解包，另对无敏感样本测试轮换前后读取；核对撤销测试权限时能停止写入，保留旧密钥直到备份恢复验证完成。 |
 | `layout` | 解析地址、可选 Bearer 密钥和超时。 | 合成双栏 PDF 验证页码、归一化坐标和原文高亮。先发送 multipart，仅在 415 后以 JSON 重试一次，共用时限；不确定是否收到文件时，不重复上传，改用本地解析。 |
-| `embedding`、`rerank` | 嵌入地址、模型与可选密钥；精排支持 Cohere 或 HTTP 服务。 | 校验索引顺序、每条 1536 维；远端嵌入异常不能混入本地向量。更换模型后重建索引。精排失败时确认降级顺序及来源编号。 |
+| `embedding`、`rerank` | 嵌入地址、模型与可选密钥；精排支持 Cohere 或 HTTP 服务。项目内默认 lexical；显式选择 PROJECT_RERANK_PROVIDER=cohere 或 bge-http 时分别需要 Cohere 密钥或精排地址。 | 校验索引顺序、每条 1536 维；远端嵌入异常不能混入本地向量。更换模型后重建索引。精排失败时确认降级顺序及来源编号。 |
 | `scholarly` | `SCHOLARLY_SEARCH=0` 关闭 Agent 额外聚合；完整配置要求 OpenAlex 和 Semantic Scholar 两项配额密钥，匿名模式标作降级。 | 用公开 DOI 和 arXiv ID 核对四源返回、作者及年份、重复 DOI 合并、缓存与限额。此开关不是禁止所有外部流量的网络策略。 |
 | `models` | 托管模式需至少一个主模型密钥；角色路由每个候选还须具有对应主密钥或轮询池。单有池不能替代构建基础模型的主密钥。 | 逐个核对部署实际开放的模型、组织策略、流建立前降级和建立后不重放；对照供应商用量和内部账本。实际付费调用须先获授权。 |
 | `otlp` | 设置 OTLP 通用端点或 traces 专用端点；`OTEL_SDK_DISABLED=true` 会禁用导出。 | 在测试采集端确认 Web 与 Worker 能串联同一次合成任务，进程退出前刷新；不记录正文、密钥、完整查询串或带签名的地址。 |
+| `metrics` | 独立设置 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT，不能只填通用根地址；间隔 5,000–60,000 毫秒。 | 核对实例、队列年龄、响应分桶、标签转换、告警触发与解除，见[值班手册](observability.md)。 |
 
 ## 3. 回归和验收记录
 
