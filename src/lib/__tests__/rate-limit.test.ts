@@ -84,6 +84,33 @@ describe("sliding quotas", () => {
     }
   }, 1500)
 
+  it.each(["", "redis://127.0.0.1:1"])("never grants per-process quota during production Redis outages (%s)", async url => {
+    vi.stubEnv("NODE_ENV", "production")
+    vi.stubEnv("REDIS_URL", url)
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const clients = [new RedisSlidingWindowRateLimiter(url), new RedisSlidingWindowRateLimiter(url)]
+    try {
+      for (const client of clients) {
+        for (let i = 0; i < 2; i++) {
+          expect(await client.consume(["shared"], 42)).toMatchObject({ allowed: false, unavailable: true })
+        }
+      }
+      const response = await enforceRateLimit(request("192.0.2.1"), "checkout")
+      expect(response?.status).toBe(503)
+      expect(response?.headers.get("Retry-After")).toBe("5")
+      expect(await response?.text()).not.toContain("redis://")
+    } finally {
+      warn.mockRestore()
+      clients.forEach(client => client.close())
+    }
+  }, 3000)
+
+  it("can require globally consistent limits in staging too", async () => {
+    vi.stubEnv("RATE_LIMIT_REQUIRE_REDIS", "1")
+    vi.stubEnv("REDIS_URL", "")
+    expect((await enforceRateLimit(request("192.0.2.1"), "agent"))?.status).toBe(503)
+  })
+
   it.runIf(process.env.SCHOLAR_TEST_REDIS_URL)("shares a budget atomically between independent Redis connections", async () => {
     const clients = [0, 1].map(() => new RedisSlidingWindowRateLimiter(process.env.SCHOLAR_TEST_REDIS_URL))
     const key = randomUUID()

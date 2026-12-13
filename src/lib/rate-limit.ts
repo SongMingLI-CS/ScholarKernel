@@ -92,6 +92,10 @@ end
 return {remaining - 1, 0}
 `
 
+function requireGlobalQuota() {
+  return process.env.NODE_ENV === "production" || process.env.RATE_LIMIT_REQUIRE_REDIS === "1"
+}
+
 export class RedisSlidingWindowRateLimiter {
   private readonly fallback = new InMemorySlidingWindowRateLimiter()
   private redis?: Redis
@@ -103,7 +107,9 @@ export class RedisSlidingWindowRateLimiter {
   private warn() {
     if (Date.now() < this.warnAt) return
     this.warnAt = Date.now() + WINDOW_MS
-    console.warn("[rate-limit] Redis unavailable or unconfigured, using per-process sliding windows")
+    console.warn(requireGlobalQuota()
+      ? "[rate-limit] shared quota unavailable; refusing requests"
+      : "[rate-limit] Redis unavailable or unconfigured, using per-process sliding windows")
   }
 
   close() {
@@ -124,6 +130,8 @@ export class RedisSlidingWindowRateLimiter {
     const client = this.redis
     await this.connecting
     const [remaining, retry] = await client.eval(CONSUME, keys.length, ...keys, WINDOW_MS, limit, randomUUID()) as number[]
+    if (!Number.isSafeInteger(remaining) || remaining < 0 || remaining >= limit ||
+        !Number.isSafeInteger(retry) || retry < 0 || retry > WINDOW_MS) throw new Error("InvalidQuotaResponse")
     return decision(remaining, retry)
   }
 
@@ -143,6 +151,8 @@ export class RedisSlidingWindowRateLimiter {
       }
     }
     this.warn()
+    // A process-local counter would multiply the budget by the number of Web replicas.
+    if (requireGlobalQuota()) return { ...decision(0, 5000), unavailable: true }
     return this.fallback.consume(keys, limit)
   }
 }
@@ -167,6 +177,11 @@ export async function enforceRateLimit(req: Request, scope: Scope, identity: Ide
   }
   const limiter = state.scholarLimiter ??= new RedisSlidingWindowRateLimiter(process.env.REDIS_URL?.trim())
   const result = await limiter.consume(keys, limit)
+  if ("unavailable" in result) {
+    return Response.json({ error: "Rate limit service unavailable" }, {
+      status: 503, headers: { "Retry-After": "5", "Cache-Control": "no-store" },
+    })
+  }
   if (result.allowed) return null
   return Response.json({ error: "Rate limit exceeded" }, {
     status: 429,
