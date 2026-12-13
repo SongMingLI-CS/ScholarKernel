@@ -4,11 +4,17 @@ ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网�
 
 **产品主仓库**：[SongMingLI-CS/ScholarKernel](https://github.com/SongMingLI-CS/ScholarKernel)
 
+## 先做发布验收
+
+[发布验收与回滚](docs/release-gates.md)定义候选版、预发布和生产小流量三个阶段。使用干净 Git 检出运行 `npm run ops:release` 生成当前版本计划，`npm run release:check -- candidate "$D"` 检查证据目录中的 CI 和独立 Docker 演练报告。缺少证据时命令会阻断；本地回归通过不是生产发布许可。当前完成范围和未验收项见 [PROGRESS.md](PROGRESS.md)。
+
+**本轮升级有两个必要动作**：迁移后重新授予 Worker 策略锁函数权限；原有清理任务默认变为只预演，确认预演和备份恢复后，已获批的定时清理需显式传入 `--apply`。
+
 ## 部署与升级
 
 需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。升级前先备份数据库、对象存储和密钥版本，按[任务与协作恢复说明](RELIABILITY.md)排空旧 Agent、文献 Worker 和协作进程。旧文献消费者没有代次检查，不要与新版同时消费同一队列。不要跨 PostgreSQL 大版本挂载数据卷。下面的命令配合[部署与恢复手册](docs/operations.md)使用。
 
-生产配置分三份，指向同一个数据库：`MIGRATION_DATABASE_URL` 使用迁移所有者直连，`DATABASE_URL` 使用 Web / 协作角色，`WORKER_DATABASE_URL` 使用 Worker / 维护角色。先由管理员创建两个无特权 LOGIN。迁移后、开放流量前用所有者执行[分权脚本](scripts/provision-roles.sql)；已有账号升级也要重跑授权脚本，新增文献检查点表和协作鉴权函数不继承此前的授权。生产进程启动时会核验实际连接角色与关键表权限，发现缺少授权、运行角色错配或残留管理连接串时拒绝启动。不要把含全部密钥和所有者凭据的环境文件带到自建的运行时进程。
+生产配置分三份，指向同一个数据库：`MIGRATION_DATABASE_URL` 使用迁移所有者直连，`DATABASE_URL` 使用 Web / 协作角色，`WORKER_DATABASE_URL` 使用 Worker / 维护角色。先由管理员创建两个无特权 LOGIN。迁移后、开放流量前用所有者执行[分权脚本](scripts/provision-roles.sql)；已有账号升级也要重跑授权脚本，新增的保留策略锁函数、文献检查点表和协作鉴权函数不继承此前的授权。生产进程启动时会核验实际连接角色与关键表权限，发现缺少授权、运行角色错配或残留管理连接串时拒绝启动。不要把含全部密钥和所有者凭据的环境文件带到自建的运行时进程。
 
 ```bash
 cp -n .env.example .env  # 已有配置时保留原文件
@@ -18,6 +24,10 @@ chmod 600 .env
 openssl rand -base64 32
 npm ci
 npm run ops:check
+# 隔离环境示例。受控部署应使用已演练的同一批镜像，不用重新构建的镜像代替。
+plan=$(npm run --silent ops:release) || exit 1
+export SK_RELEASE_REVISION=$(node -p 'JSON.parse(process.argv[1]).revision' "$plan")
+export SK_RELEASE_ID=$(node -p 'JSON.parse(process.argv[1]).releaseId' "$plan")
 docker compose --profile maintenance build migrate worker maintenance scholarkernel-web
 docker compose up -d --wait scholarkernel-db redis
 docker compose run --rm --no-deps migrate
@@ -62,15 +72,16 @@ SCHOLAR_TEST_JOB_DB=1 SCHOLAR_TEST_REDIS_URL=redis://127.0.0.1:6379/5 SCHOLAR_TE
 npm run lint
 npm run build
 npm run eval
+npm run eval:retrieval
 # 针对已启动的隔离 Hosted 实例、协作服务、Worker 和可用的测试桶，需预装 Playwright Chromium
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 SCHOLAR_TEST_LIBRARY=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
 ```
 
-GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行租户边界、运行身份、协作撤权三组测试。完整文件列表见 [CI](.github/workflows/ci.yml) 的 `RESTRICTED_SUITES`，手动复测见[租户隔离说明](docs/tenant-isolation.md)。
+GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行租户边界、运行身份、协作撤权和数据生命周期四组测试。完整文件列表见 [CI](.github/workflows/ci.yml) 的 `RESTRICTED_SUITES`，手动复测见[租户隔离说明](docs/tenant-isolation.md)。
 
 [外部服务预检与联调](docs/external-integrations.md)列出各服务的实际验收项。例如 `node --import tsx scripts/check-integrations.ts --require=github,s3,models` 只检查配置，不发起登录、计费或推理请求。
 
-CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。准确率和 P95 只衡量这些固定用例。[学术质量验证](evals/README.md)说明如何使用开放中英文论文进行字段核验，以及如何区分固定样本与真实模型评测。
+CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。新增双语检索基准检查两种语言的 Recall@5、nDCG@5 和 MRR。结果只衡量固定用例，不能代表线上质量和时延。[学术质量验证](evals/README.md)说明如何使用开放中英文论文进行字段核验，以及如何区分固定样本与真实模型评测。
 
 ## 登录和入口流量
 
@@ -94,16 +105,16 @@ CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证
 
 Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机数据密钥及 AES-GCM 信封加密。生产必须提供 `ENCRYPTION_SECRET`（兼容 `DATABASE_ENCRYPTION_KEY`）。本地轮换时将旧版本和对应主密钥写入 `ENCRYPTION_PREVIOUS_KEYS` JSON，更新 `ENCRYPTION_KEY_VERSION` 与主密钥，使用维护角色执行 `npm run rotate:keys -- --verify` 只读预检，确认备份可用后再运行 `npm run rotate:keys -- --apply`。验证全部重写且旧备份可恢复后再退役旧密钥。也可设置 `KMS_PROVIDER` 为 aws、gcp 或 vault，凭据及密钥名见配置模板。更换远端密钥名之前先用原配置解密迁移，保留原密钥访问权限。
 
-按组织配置 `allowedProviders` 和 `retentionDays`。由调度器每日用 Worker 角色运行 `npm run cleanup:retention`（Compose：`docker compose --profile maintenance run --rm --no-deps maintenance`），清理到期内容并重试对象删除；启用 profile 本身不会创建定时任务。导出与删除入口位于侧栏，活动任务或团队所有权会阻止删除。审计日志保留。第三方推理、检索、版面解析和向量接口会收到对应内容，应先核对供应商数据使用条款。
+按组织配置 `allowedProviders` 和 `retentionDays`。用 Worker 身份运行 `npm run cleanup:retention` 仅预演；经批准的定时任务使用 `npm run cleanup:retention -- --apply` 分批清理并重试对象删除。启用 Compose profile 不会创建定时任务。命令、策略变更与失败恢复见[数据生命周期](docs/data-lifecycle.md)。导出与删除入口位于侧栏，活动任务或团队所有权会阻止删除。审计日志保留。第三方推理、检索、版面解析和向量接口会收到对应内容，应先核对供应商数据使用条款。
 
 ## 文献库、模型和观测
 
 - 对象存储使用 `S3_BUCKET` 和可选 S3/R2 端点。配置桶 CORS 仅允许应用域的 PUT、Content-Type 与 If-None-Match。上传签名有效 5 分钟，单文件最多 50 MiB。部署 HTTPS 时使用 HTTPS 对象端点。
-- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。Web 与 Worker 须配置相同的向量端点、模型及 `EMBEDDING_MODEL_VERSION`；同名模型更换权重时更新该版本。仅匹配当前向量空间的片段参与向量排序。旧版未标记文献仍可按全文检索；重建相应索引前不使用其旧向量。精排使用 `RERANK_API_URL`。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，方法、数据集、指标和局限均摘录自召回片段，保留各自位置。未检出不等于论文未报告，请逐项返回原文核对。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。Web 与 Worker 须配置相同的向量端点、模型及 `EMBEDDING_MODEL_VERSION`；同名模型更换权重时更新该版本。仅匹配当前向量空间的片段参与向量排序。旧版未标记文献仍可按全文检索；重建相应索引前不使用其旧向量。项目精排默认为本地词法，只有设置 `PROJECT_RERANK_PROVIDER=cohere` 或 `bge-http` 才选择外部精排。组织有非空模型供应商限制时，项目文献改走本地解析、向量和精排，不外发至辅助服务；不等于禁用获准的模型调用。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，方法、数据集、指标和局限均摘录自召回片段，保留各自位置。未检出不等于论文未报告，请逐项返回原文核对。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
 - 文献导入先领取数据库租约，按输入内容和向量版本复用已提交的批次检查点；只在完整入库事务提交后开放新片段。硬中断后可以换代接管；正在进行但尚未写入检查点的请求可能重复调用。详见[文献导入与恢复](docs/document-ingestion.md)。
 - 项目问答跳过纯问候等无需检索的轮次，常规问题最多取 8 篇，比较和综述最多取 16 篇；实际证据同时受 6,000 个 UTF-16 码元及约 3,072 个估算 token 限制，这不是计费口径。向量服务故障时可降级为全文检索；用户取消、权限和数据库错误不能当作供应商降级。详见[质量验证](evals/README.md)。
 - `LLM_MODEL_ROUTES` 是按角色列出候选模型的 JSON。配置 planner、query_rewrite、reasoning、peer_review、direct_chat，主凭据用对应 `_API_KEY`，路由可用 `_API_KEYS` 逗号列表轮询。429、5xx 在流建立前可切换备选，熔断状态按进程维护。
-- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。文档通过 PostgreSQL 中的 Yjs 快照跨副本同步；光标和在线状态仍仅在单个进程内广播。批量校验当前房间成员，数据库提交后的通知仅用于触发复核，断开通知时仍会轮询。见[协作鉴权](docs/collaboration-authorization.md)和[恢复边界](RELIABILITY.md)。
+- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 开启追踪；指标另设完整的 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`。见[可观测性和告警](docs/observability.md)。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。文档通过 PostgreSQL 中的 Yjs 快照跨副本同步；光标和在线状态仍仅在单个进程内广播。批量校验当前房间成员，数据库提交后的通知仅用于触发复核，断开通知时仍会轮询。见[协作鉴权](docs/collaboration-authorization.md)和[恢复边界](RELIABILITY.md)。
 
 ## 技术栈
 

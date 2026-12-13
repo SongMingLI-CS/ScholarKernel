@@ -62,6 +62,25 @@ jobs:
           npm run ops:release
           npm run ops:rehearse -- --config-only
 
+      - name: Validate alert expressions and firing behavior
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          (
+            cd "$dir"
+            sudo apt-get update -qq
+            if apt-cache show promtool 2>/dev/null | grep '^Package: promtool$' >/dev/null; then
+              apt-get download promtool
+            else
+              apt-get download prometheus
+            fi
+            dpkg-deb -x ./*.deb .
+          )
+          tool="$dir/usr/bin/promtool"
+          if ! test -x "$tool"; then tool="$dir/usr/bin/prometheus-promtool"; fi
+          "$tool" check rules scripts/ops/alerts/scholarkernel.rules.yml
+          "$tool" test rules scripts/ops/alerts/scholarkernel.test.yml
+
       - name: Deploy committed migrations
         run: npm run db:migrate
 
