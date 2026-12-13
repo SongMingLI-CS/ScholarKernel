@@ -5,6 +5,7 @@ import { useLibrary } from "@/store/library"
 import { apiFetch } from "@/lib/api-fetch"
 import { appPath } from "@/lib/app-path"
 import type { LibraryHit } from "@/lib/retrieval/hybrid-search"
+import { comparisonTable } from "@/lib/retrieval/comparison"
 import { Button } from "./ui/button"
 
 type Project = { id: string; name: string }
@@ -128,8 +129,15 @@ export function ProjectLibrary() {
             })
           }}>
             <input className="min-w-0 flex-1 rounded border p-2" required placeholder="检索已入库文献" value={query} onChange={e => setQuery(e.target.value)} />
-            <Button disabled={busy}>检索</Button>
+            <Button type="submit" disabled={busy}>检索</Button>
           </form>
+          {results.length > 0 && <div className="flex items-center justify-between gap-2">
+            <span>共 {results.length} 篇文献</span>
+            <Button variant="outline" onClick={() => perform(async () => {
+              await navigator.clipboard.writeText(comparisonTable(results))
+              setNotice("已复制 Markdown 对比表，含原文摘录、页码与章节。")
+            })}>复制方法对比表</Button>
+          </div>}
           {results.map(hit => <button key={hit.chunkId} className="block text-left" onClick={() => setPreview(hit.url)}>
             <strong>[{hit.source_id}] {hit.title}</strong><span className="line-clamp-3">{hit.snippet}</span>
           </button>)}

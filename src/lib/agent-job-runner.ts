@@ -146,7 +146,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
     const result = await runAgentOnServer({
       userId: job.userId, jobId: id, executionAttempt: attempt, interventionSessionId: id,
       userInput: job.input, activeProvider: { ...provider, ...(upstream ? { baseUrl: upstream } : {}) },
-      organizationId, allowedProviders, runtimeKeys, allowLocalFileAccess: false,
+      organizationId, allowedProviders, runtimeKeys,
       projectId: run.projectId, chatHistory: run.chatHistory, inference: run.inference, planRetryMessage: run.planRetryMessage, signal,
       peerReviewCheckpoint: parsePeerReviewCheckpoint(job.checkpoint),
       checkpoint: {

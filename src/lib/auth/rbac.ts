@@ -1,4 +1,4 @@
-import type { OrganizationRole, Prisma } from "../../../generated/prisma/client"
+import { type OrganizationRole, Prisma } from "../../../generated/prisma/client"
 import { prisma } from "@/lib/prisma"
 
 export type Permission = "read" | "write" | "manage" | "billing"
@@ -18,10 +18,11 @@ export async function withOrganization<T>(
   operation: (tx: Prisma.TransactionClient, role: OrganizationRole) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async tx => {
-    // Hold a shared row lock so a concurrent membership revocation cannot race the operation.
+    // Serialize management operations before any ownership transfer upgrades the row lock.
+    const lock = permission === "manage" ? Prisma.sql`FOR UPDATE` : Prisma.sql`FOR SHARE`
     const [membership] = await tx.$queryRaw<{ role: OrganizationRole }[]>`
       SELECT role FROM "OrganizationMember"
-      WHERE "organizationId" = ${organizationId} AND "userId" = ${userId} FOR SHARE
+      WHERE "organizationId" = ${organizationId} AND "userId" = ${userId} ${lock}
     `
     if (!membership || !can(membership.role, permission)) throw new Error("Forbidden")
     // Equivalent to SET LOCAL, with a bound value. Never leak context to a pooled connection.

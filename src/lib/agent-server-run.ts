@@ -3,7 +3,6 @@ import { searchScholarlySources } from "@/lib/tools/scholarly-sources"
 import { traced } from "@/lib/trace"
 import { calculateTokenCostMicroUsd } from "@/lib/billing/token-pricing"
 import { createFileTool } from "@/lib/tools/file-tool"
-import { safeReadTextFile } from "@/lib/tools/file-reader-server"
 import { AgentExecutor } from "@/lib/agent-executor"
 import { runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
 import type { AgentExecutorDeps, AgentExecutorHooks } from "@/lib/agent/executor-types"
@@ -30,7 +29,6 @@ export type AgentRunInput = {
   planRetryMessage?: string
   runtimeKeys?: AgentExecutorDeps["runtimeKeys"]
   sourceApiBase?: string
-  allowLocalFileAccess?: boolean
   signal?: AbortSignal
 }
 
@@ -62,7 +60,7 @@ export async function runAgentOnServer(
       }) : undefined
   const executor = new AgentExecutor(
     {
-      localFileTool: createFileTool(input.allowLocalFileAccess === false ? undefined : safeReadTextFile),
+      localFileTool: createFileTool(),
       projectSources,
       scholarlySearch: process.env.SCHOLARLY_SEARCH === "0" ? undefined : searchScholarlySources,
       routeModel: createModelPolicy(runtimeKeys, input.signal, input.organizationId ?? input.userId),

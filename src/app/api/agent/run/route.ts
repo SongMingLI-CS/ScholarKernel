@@ -67,7 +67,6 @@ export async function POST(req: Request) {
       inference: body.inference,
       localOnly: body.localOnly,
       planRetryMessage: body.planRetryMessage,
-      allowLocalFileAccess: false,
       signal: req.signal,
     })
     return jsonOk(result)

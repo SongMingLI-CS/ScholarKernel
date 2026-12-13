@@ -27,3 +27,12 @@ describe("project library", () => {
     expect(parseBibliography(JSON.stringify(Array.from({length: 55}, (_, i) => ({ title: "Paper " + i, abstractNote: "Evidence " + i }))))).toHaveLength(55)
   })
 })
+
+it("builds a comparison table from retrieved passages and preserves original source IDs", async () => {
+  const { comparisonTable } = await import("../retrieval/comparison")
+  const body = comparisonTable([{ title: "A | B", source_id: "7", snippet: "Methods\nOne", page: 3, sectionTitle: "Methods" }])
+  expect(body).toContain("A \\| B")
+  expect(body).toContain("[7]")
+  expect(body).toContain("Methods One")
+  expect(body.split("\n")).toHaveLength(3)
+})

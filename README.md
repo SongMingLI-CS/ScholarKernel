@@ -47,8 +47,8 @@ SCHOLAR_TEST_JOB_DB=1 SCHOLAR_TEST_REDIS_URL=redis://127.0.0.1:6379/5 SCHOLAR_TE
 npm run lint
 npm run build
 npm run eval
-# 针对已启动的隔离 Hosted 实例和协作服务，需预装 Playwright Chromium
-PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
+# 针对已启动的隔离 Hosted 实例、协作服务、Worker 和可用的测试桶，需预装 Playwright Chromium
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 SCHOLAR_TEST_LIBRARY=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
 ```
 
 CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。准确率和 P95 只衡量这些固定用例。线上质量需要独立的真实论文与模型评测。
@@ -67,7 +67,11 @@ CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证
 
 ## 数据隔离和密钥
 
-每个用户自动创建个人组织及工作区。组织事务通过 `withOrganization` 校验成员权限并设置事务级 `app.current_org_id`。仅非表所有者且无 BYPASSRLS 权限的数据库角色受 RLS 约束。旧个人路由和跨租户后台扫描仍依赖受信任的数据库服务角色与应用属主校验，不能直接给全部进程换成仅限单租户的角色。生产启用前验证自己的权限分层。
+每个用户自动创建个人组织及工作区。多用户模式下 `GET /api/organizations` 列出自身成员关系，POST 提交 `{"name":"课题组"}` 创建团队和工作区。所有者用 PATCH 提交 `organizationId` 和以下任一组字段。
+- `userId`、`role` 用于调整团队成员。支持 admin、researcher、viewer 和 remove。设为 owner 时仅允许转让给已有成员，原所有者转为 admin。个人组织禁止添加成员。
+- `allowedProviders`、`retentionDays` 用于修改该组织策略。空列表允许全部模型供应商，null 关闭过期清理。个人任务仍归入个人组织。加入团队不会自动共享个人对话、文献或额度。
+
+组织事务通过 `withOrganization` 校验成员权限并设置事务级 `app.current_org_id`。仅非表所有者且无 BYPASSRLS 权限的数据库角色受 RLS 约束。旧个人路由和跨租户后台扫描仍依赖受信任的数据库服务角色与应用属主校验，不能直接给全部进程换成仅限单租户的角色。生产启用前验证自己的权限分层。
 
 Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机数据密钥及 AES-GCM 信封加密。生产必须提供 `ENCRYPTION_SECRET`（兼容 `DATABASE_ENCRYPTION_KEY`）。本地轮换时将旧版本和对应主密钥写入 `ENCRYPTION_PREVIOUS_KEYS` JSON，更新 `ENCRYPTION_KEY_VERSION` 与主密钥，备份后运行 `npm run rotate:keys`。验证全部重写且旧备份可恢复后再退役旧密钥。也可设置 `KMS_PROVIDER` 为 aws、gcp 或 vault，凭据及密钥名见配置模板。更换远端密钥名之前先用原配置解密迁移，保留原密钥访问权限。
 
@@ -76,7 +80,7 @@ Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机�
 ## 文献库、模型和观测
 
 - 对象存储使用 `S3_BUCKET` 和可选 S3/R2 端点。配置桶 CORS 仅允许应用域的 PUT、Content-Type 与 If-None-Match。上传签名有效 5 分钟，单文件最多 50 MiB。部署 HTTPS 时使用 HTTPS 对象端点。
-- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。切换嵌入模型后重建索引。精排使用 `RERANK_API_URL`。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。切换嵌入模型后重建索引。精排使用 `RERANK_API_URL`。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，内容取自命中段落，需核对原文。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
 - `LLM_MODEL_ROUTES` 是按角色列出候选模型的 JSON。配置 planner、query_rewrite、reasoning、peer_review、direct_chat，主凭据用对应 `_API_KEY`，路由可用 `_API_KEYS` 逗号列表轮询。429、5xx 在流建立前可切换备选，熔断状态按进程维护。
 - 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。同一文档的连接应路由到同一协作进程。
 

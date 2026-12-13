@@ -60,7 +60,7 @@ export function isAuthRequiredInMiddleware(
   return isProtectedPath(pathname)
 }
 
-/** Canonical matcher list (must stay in sync with `src/middleware.ts` `config.matcher`). */
+/** Canonical matcher list (must stay in sync with `src/proxy.ts` `config.matcher`). */
 export const MIDDLEWARE_MATCHER = [
   "/",
   "/login",

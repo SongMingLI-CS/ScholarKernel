@@ -39,7 +39,7 @@ function pageResponse(req: NextRequest) {
   return response
 }
 
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   if (process.env.SK_DRAINING && req.nextUrl.pathname !== "/api/health/live") return new NextResponse(null, { status: 503 })
   if (!isAuthEnabledInMiddleware()) {
     return pageResponse(req)

@@ -66,3 +66,37 @@ test("two independent editors sync, restore a revision and revoke access", async
     await peer.close()
   }
 })
+
+test("imports a PDF through the worker and opens the matching page from a search result", async ({ page }) => {
+  test.skip(process.env.SCHOLAR_TEST_LIBRARY !== "1", "Requires isolated storage and a document worker")
+  const base = process.env.NEXT_PUBLIC_BASE_PATH || ""
+  const data = { email: randomUUID() + "@example.test", password: "Scholar-Testing-2981" }
+  for (const path of ["register", "login"]) {
+    expect((await page.request.post(base + "/api/auth/" + path, { data })).ok()).toBeTruthy()
+  }
+  await page.setContent("<h1>Methods</h1><p>Quantum retrieval experiment compares two methods.</p>")
+  const buffer = await page.pdf()
+  await page.addInitScript(() => localStorage.setItem("sk:onboarding:v1", "done"))
+  await page.goto(base + "/")
+  await page.getByRole("button", { name: "文献库", exact: true }).click()
+  page.once("dialog", dialog => dialog.accept("Lab"))
+  await page.getByText("新建项目", { exact: true }).click()
+  await page.locator('aside input[type="file"]').setInputFiles({ name: "Paper.pdf", mimeType: "application/pdf", buffer })
+  await expect(page.getByText("文献已进入解析队列。")).toBeVisible()
+  await page.getByPlaceholder("检索已入库文献").fill("Quantum retrieval")
+  await expect(async () => {
+    await page.getByRole("button", { name: "检索", exact: true }).click()
+    await expect(page.getByText("[1] Paper.pdf")).toBeVisible({ timeout: 800 })
+  }).toPass({ timeout: 12000, intervals: [1000, 1500, 2000] })
+  await page.getByText("[1] Paper.pdf").click()
+  await expect(page.getByText(/第 1 页 · .*Quantum retrieval/)).toBeVisible()
+  await expect.poll(() => page.locator("aside canvas").evaluate(element => {
+    const canvas = element as HTMLCanvasElement
+    if (!canvas.height) return false
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] > 240 && pixels[i + 1] > 210 && pixels[i + 2] < 190) return true
+    }
+    return false
+  })).toBe(true)
+})
