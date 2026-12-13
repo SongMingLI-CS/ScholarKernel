@@ -6,35 +6,47 @@ ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网�
 
 ## 部署与升级
 
-需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。先备份数据库、对象存储和密钥版本。升级现有数据库时保持 PostgreSQL 大版本一致，单独安装对应版本的 pgvector。不要把其他版本的数据卷直接挂到 PG16。
+需要 Node.js 22、PostgreSQL（安装 pgvector）和 Redis 7。升级前先备份数据库、对象存储和密钥版本，按[任务与协作恢复说明](RELIABILITY.md)排空旧 Worker。不要跨 PostgreSQL 大版本挂载数据卷。下面的命令配合[部署与恢复手册](docs/operations.md)使用。
+
+生产配置分三份，指向同一个数据库：`MIGRATION_DATABASE_URL` 使用迁移所有者直连，`DATABASE_URL` 使用 Web / 协作角色，`WORKER_DATABASE_URL` 使用 Worker / 维护角色。先由管理员创建两个无特权 LOGIN。迁移后、开放流量前用所有者执行[分权脚本](scripts/provision-roles.sql)；每次升级复查授权。不要把含全部密钥和所有者凭据的环境文件带到自建的运行时进程。
 
 ```bash
-cp .env.example .env
-# 配置 POSTGRES_PASSWORD，分别生成 AUTH_SECRET 和 ENCRYPTION_SECRET
+cp -n .env.example .env  # 已有配置时保留原文件
+chmod 600 .env
+# 填写 POSTGRES_PASSWORD、三条数据库连接串、Redis、登录模式和可信代理跳数。
+# 为 AUTH_SECRET 和 ENCRYPTION_SECRET 分别生成随机值，切勿共用。
 openssl rand -base64 32
-# DATABASE_URL 与 DIRECT_URL 都指向 Compose 内网地址
-# postgresql://scholarkernel:<编码后的密码>@scholarkernel-db:5432/scholarkernel
-# 选择下文的登录模式，配置服务端模型密钥
-docker compose up --build -d
+npm ci
+npm run ops:check
+docker compose --profile maintenance build migrate worker maintenance scholarkernel-web
+docker compose up -d --wait scholarkernel-db redis
+docker compose run --rm --no-deps migrate
+# 在这个数据库创建专用 sk_web、sk_worker LOGIN（仅首次，口令单独配置）
+docker compose exec -T scholarkernel-db psql -X -v ON_ERROR_STOP=1 \
+  -U scholarkernel -d scholarkernel -v app_role=sk_web -v worker_role=sk_worker \
+  < scripts/provision-roles.sql
+docker compose up -d --no-deps --wait worker scholarkernel-web
 docker compose ps -a
-# 需要协作时先设置 NEXT_PUBLIC_COLLAB_URL，再使用
-docker compose --profile collaboration up --build -d
+# 若构建前已设置 NEXT_PUBLIC_COLLAB_URL，再启动协作进程
+docker compose --profile collaboration up -d --no-deps --build collaboration
 ```
 
-Compose 先等待数据库健康，再由一次性 `migrate` 服务执行 `npm run db:migrate`。退出码为 0 后启动 Web 和 Worker。默认 Web 绑定 `127.0.0.1:3001`，Redis 开启 AOF 和 noeviction。按需用 `docker compose up -d --scale worker=2` 扩容。探针为 `/api/health/live` 和 `/api/health/ready`，后者检查 PostgreSQL 及已配置的 Redis，不可用时返回 503。限制数据库、Redis 和容器端口仅供内网使用。
+仅当 `migrate` 和授权步骤均成功后才启动 Web 和 Worker。默认 Web 绑定 `127.0.0.1:3001`，Redis 开启 AOF 和 noeviction。按需用 `docker compose up -d --scale worker=2` 扩容。探针为 `/api/health/live` 和 `/api/health/ready`，后者检查 PostgreSQL 及已配置的 Redis，不可用时返回 503。限制数据库、Redis 和容器端口仅供内网使用。
 
-自建发布流水线先运行一次 `npm run db:migrate`，用直连的 `DIRECT_URL` 执行 SQL。Web、Worker 运行时使用 `DATABASE_URL`。每个进程的池上限 `DATABASE_POOL_MAX=5`，空闲和建连超时分别为 `DATABASE_POOL_IDLE_MS=30000`、`DATABASE_POOL_TIMEOUT_MS=5000`。按副本总数为数据库预留连接。PG 扩展、全文索引、触发器、RLS 均在迁移中。Prisma 无法表示向量余弦 HNSW，检查自动生成的 SQL 并保留 `DocumentChunk_embedding_idx`，不要用 `db push` 替代迁移。
+非 Compose 部署在独立迁移进程执行 `npm run db:migrate`，同时检查迁移 SQL 和 HNSW 索引状态。只在开发时回退到 `DIRECT_URL` 或 `DATABASE_URL`。Web、Worker 各自只接收本角色的 `DATABASE_URL`。每个进程的池上限 `DATABASE_POOL_MAX=5`，空闲和建连超时分别为 `DATABASE_POOL_IDLE_MS=30000`、`DATABASE_POOL_TIMEOUT_MS=5000`。按副本总数为数据库预留连接。PG 扩展、全文索引、触发器、RLS 均在迁移中。Prisma 无法表示向量余弦 HNSW，检查自动生成的 SQL 并保留 `DocumentChunk_embedding_idx`，不要用 `db push` 替代迁移。
 
 ```bash
 npm ci
 npm run db:migrate
+# 管理员在此处按 docs/tenant-isolation.md 执行角色授权
 npm run build
-cp -R .next/static .next/standalone/.next/
-cp -R public .next/standalone/
+mkdir -p .next/standalone/.next/static .next/standalone/public
+cp -R .next/static/. .next/standalone/.next/static/
+cp -R public/. .next/standalone/public/
 NEXT_MANUAL_SIG_HANDLE=1 node .next/standalone/server.js
-# 独立进程，需提供与 Web 一致的运行环境
+# 单独启动；将 Worker 专用 DSN 绑定为该进程的 DATABASE_URL
 npm run worker
-npm run collab  # 可选，COLLAB_PORT 默认为 1234，公网通过 WSS 反向代理
+npm run collab  # 用 Web 角色，COLLAB_PORT 默认 1234，公网通过 WSS 反向代理
 ```
 
 ## 开发和验收
@@ -51,7 +63,11 @@ npm run eval
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 SCHOLAR_TEST_LIBRARY=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
 ```
 
-CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。准确率和 P95 只衡量这些固定用例。线上质量需要独立的真实论文与模型评测。
+GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行 `src/lib/auth/__tests__/tenant-roles-postgres.test.ts`。手动复测见[租户隔离说明](docs/tenant-isolation.md)。
+
+[外部服务预检与联调](docs/external-integrations.md)列出各服务的实际验收项。例如 `node --import tsx scripts/check-integrations.ts --require=github,s3,models` 只检查配置，不发起登录、计费或推理请求。
+
+CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证据匹配、规划器解析、审稿分歧和双栏公式文本。准确率和 P95 只衡量这些固定用例。[学术质量验证](evals/README.md)说明如何使用开放中英文论文进行字段核验，以及如何区分固定样本与真实模型评测。
 
 ## 登录和入口流量
 
@@ -71,18 +87,18 @@ CI 将离线学术回归结果输出到 `evals/reports/`。样本覆盖引用证
 - `userId`、`role` 用于调整团队成员。支持 admin、researcher、viewer 和 remove。设为 owner 时仅允许转让给已有成员，原所有者转为 admin。个人组织禁止添加成员。
 - `allowedProviders`、`retentionDays` 用于修改该组织策略。空列表允许全部模型供应商，null 关闭过期清理。个人任务仍归入个人组织。加入团队不会自动共享个人对话、文献或额度。
 
-组织事务通过 `withOrganization` 校验成员权限并设置事务级 `app.current_org_id`。仅非表所有者且无 BYPASSRLS 权限的数据库角色受 RLS 约束。旧个人路由和跨租户后台扫描仍依赖受信任的数据库服务角色与应用属主校验，不能直接给全部进程换成仅限单租户的角色。生产启用前验证自己的权限分层。
+团队事务通过 `withOrganization` 校验成员权限，个人事务从已认证身份设置事务级组织上下文。Worker 先从受限视图获取任务元数据，再进入单个组织读取业务内容。RLS 与路由层授权共同生效，不能将表所有者、超级用户或 BYPASSRLS 角色用作运行时账号。身份目录、个人账单与团队资源的边界见[租户隔离说明](docs/tenant-isolation.md)。
 
-Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机数据密钥及 AES-GCM 信封加密。生产必须提供 `ENCRYPTION_SECRET`（兼容 `DATABASE_ENCRYPTION_KEY`）。本地轮换时将旧版本和对应主密钥写入 `ENCRYPTION_PREVIOUS_KEYS` JSON，更新 `ENCRYPTION_KEY_VERSION` 与主密钥，备份后运行 `npm run rotate:keys`。验证全部重写且旧备份可恢复后再退役旧密钥。也可设置 `KMS_PROVIDER` 为 aws、gcp 或 vault，凭据及密钥名见配置模板。更换远端密钥名之前先用原配置解密迁移，保留原密钥访问权限。
+Hosted 的供应商密钥仅从服务端读取。私有账号设置使用随机数据密钥及 AES-GCM 信封加密。生产必须提供 `ENCRYPTION_SECRET`（兼容 `DATABASE_ENCRYPTION_KEY`）。本地轮换时将旧版本和对应主密钥写入 `ENCRYPTION_PREVIOUS_KEYS` JSON，更新 `ENCRYPTION_KEY_VERSION` 与主密钥，使用维护角色执行 `npm run rotate:keys -- --verify` 只读预检，确认备份可用后再运行 `npm run rotate:keys -- --apply`。验证全部重写且旧备份可恢复后再退役旧密钥。也可设置 `KMS_PROVIDER` 为 aws、gcp 或 vault，凭据及密钥名见配置模板。更换远端密钥名之前先用原配置解密迁移，保留原密钥访问权限。
 
-按组织配置 `allowedProviders` 和 `retentionDays`。每日由调度器运行 `npm run cleanup:retention`，清理到期内容并重试对象删除。导出与删除入口位于侧栏，活动任务或团队所有权会阻止删除。审计日志保留。第三方推理、检索、版面解析和向量接口会收到对应内容，应先核对供应商数据使用条款。
+按组织配置 `allowedProviders` 和 `retentionDays`。由调度器每日用 Worker 角色运行 `npm run cleanup:retention`（Compose：`docker compose --profile maintenance run --rm --no-deps maintenance`），清理到期内容并重试对象删除；启用 profile 本身不会创建定时任务。导出与删除入口位于侧栏，活动任务或团队所有权会阻止删除。审计日志保留。第三方推理、检索、版面解析和向量接口会收到对应内容，应先核对供应商数据使用条款。
 
 ## 文献库、模型和观测
 
 - 对象存储使用 `S3_BUCKET` 和可选 S3/R2 端点。配置桶 CORS 仅允许应用域的 PUT、Content-Type 与 If-None-Match。上传签名有效 5 分钟，单文件最多 50 MiB。部署 HTTPS 时使用 HTTPS 对象端点。
-- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。切换嵌入模型后重建索引。精排使用 `RERANK_API_URL`。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，内容取自命中段落，需核对原文。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
+- 设置 `LAYOUT_PARSER_URL` 接入版面服务，失败降级本地解析。无可靠坐标时只展示原文。向量接口 `EMBEDDING_API_URL` 需返回 1536 维，未配置时用本地特征哈希。切换嵌入模型后重建索引。精排使用 `RERANK_API_URL`。在文献库输入比较问题后检索，可复制最多 60 篇的 Markdown 方法对比表，方法、数据集、指标和局限均摘录自召回片段，保留各自位置。未检出不等于论文未报告，请逐项返回原文核对。可用 `SCHOLARLY_SEARCH=0` 关闭 Agent 额外的 OpenAlex、Semantic Scholar、arXiv、Crossref 聚合。
 - `LLM_MODEL_ROUTES` 是按角色列出候选模型的 JSON。配置 planner、query_rewrite、reasoning、peer_review、direct_chat，主凭据用对应 `_API_KEY`，路由可用 `_API_KEYS` 逗号列表轮询。429、5xx 在流建立前可切换备选，熔断状态按进程维护。
-- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。同一文档的连接应路由到同一协作进程。
+- 设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT` 启用 OTLP 导出。Web、Worker 使用一致的采集端配置，按需设置 `OTEL_SERVICE_NAME` 和导出鉴权头。协同画布需在构建前设置 `NEXT_PUBLIC_COLLAB_URL`，与 Web 共享签名密钥和数据库。文档通过 PostgreSQL 中的 Yjs 快照跨副本同步；光标和在线状态仍仅在单个进程内广播。部署及恢复边界见 [RELIABILITY.md](RELIABILITY.md)。
 
 ## 技术栈
 
@@ -123,7 +139,7 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。生产任务需要 Redis 和独立 Worker。
 `AGENT_WORKER_CONCURRENCY` 默认 4。人工审批时任务进入 `waiting_approval`，释放 Worker，
 由属主通过 `POST /api/agent/intervention` 提交决定，任意 Worker 可恢复。
-`AGENT_APPROVAL_TTL_MS` 默认 86400000。Worker 定期补投待执行任务，运行中的任务异常中断后需等待过期再续跑。
+`AGENT_APPROVAL_TTL_MS` 默认 86400000。Worker 定期补投待执行任务。运行中的任务使用数据库租约；若执行进程中断，其他 Worker 可在租约失效后、任务截止前接管同一计费轮次。旧代次不能再提交结果。外部调用仍可能重试，详见[恢复边界](RELIABILITY.md)。
 私有化部署沿用 token 配额。Hosted 部署按下文的余额账本预留和结算。
 
 Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供应商密钥，
