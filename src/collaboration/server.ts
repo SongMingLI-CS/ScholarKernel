@@ -5,9 +5,11 @@ import { prosemirrorJSONToYDoc, yDocToProsemirrorJSON } from "@tiptap/y-tiptap"
 import { decode } from "next-auth/jwt"
 import * as Y from "yjs"
 import { parseRoomName } from "@/lib/collaboration/room"
-import { canEditDocument, ticketSecret, withDocumentAccess } from "@/lib/collaboration/access"
+import { canEditDocument, documentEditors, ticketSecret, withDocumentAccess } from "@/lib/collaboration/access"
 import { sharedExtensions } from "@/lib/collaboration/extensions"
 import { htmlToMarkdown, markdownToCanvasHtml } from "@/lib/markdown-bridge"
+import { closeRoom, RoomAuthorization, type CheckSample } from "./authorization"
+import { collaborationNotifications, hintKey } from "./notifications"
 import type { Prisma } from "../../generated/prisma/client"
 
 const extensions = sharedExtensions()
@@ -82,31 +84,30 @@ async function save({ id, userId }: Room, local: Uint8Array) {
   })
 }
 
-// Check recipients as well as senders: a revoked editor may be completely idle.
-async function authorizedEditors(document: Document, id: string) {
-  const connections = document.getConnections()
-  const users = new Set(connections.map(c => (c.context as Room).userId))
-  await Promise.all(Array.from(users, async userId => {
-    if (!await canEditDocument(userId, id).catch(() => false)) {
-      users.delete(userId)
-      for (const connection of connections) {
-        if (connection.context.userId === userId) connection.close({ code: 4403, reason: "Forbidden" })
-      }
-    }
-  }))
-  return users
+type Options = {
+  port: number; address?: string; quiet?: boolean; debounce?: number; pollMs?: number
+  notifications?: boolean
+  onCheck?: (sample: CheckSample) => void
 }
 
-function closeRoom(document: Document) {
-  for (const connection of document.getConnections()) connection.close({ code: 1011, reason: "Document unavailable" })
-}
-
-type Options = { port: number; address?: string; quiet?: boolean; debounce?: number; pollMs?: number }
-
-export function createCollaborationServer({ pollMs = 1000, debounce = 1200, ...options }: Options) {
+export function createCollaborationServer({
+  pollMs = 1000, debounce = 1200, notifications = process.env.COLLAB_PG_NOTIFY !== "0", onCheck, ...options
+}: Options) {
   const versions = new WeakMap<Document, number>()
-  const polling = new Set<Document>()
+  const byHint = new Map<string, Document>()
+  const gates = new WeakMap<Document, RoomAuthorization>()
+  const syncing = new Set<Document>()
   let timer: ReturnType<typeof setInterval> | undefined
+  let listener: ReturnType<typeof collaborationNotifications> | undefined
+
+  function gate(document: Document, id: string) {
+    let current = gates.get(document)
+    if (!current) {
+      current = new RoomAuthorization(document, actors => documentEditors(id, actors), onCheck)
+      gates.set(document, current)
+    }
+    return current
+  }
 
   function apply(document: Document, revision: Snapshot) {
     if (document.isDestroyed || (versions.get(document) ?? -1) >= revision.version) return
@@ -115,38 +116,60 @@ export function createCollaborationServer({ pollMs = 1000, debounce = 1200, ...o
     versions.set(document, revision.version)
   }
 
-  async function poll(document: Document) {
-    const id = parseRoomName(document.name)
-    const version = versions.get(document)
-    if (!id || version === undefined || polling.has(document) || document.isDestroyed) return
-    polling.add(document)
+  async function refresh(document: Document, id: string, reason: "poll" | "hint") {
+    if (document.isDestroyed || !versions.has(document)) return
+    const acl = gate(document, id)
+    // Even if a large snapshot is in transit, do not postpone revocation.
+    const { allowed, version } = await acl.check(reason)
+    const [userId] = allowed
+    const localVersion = versions.get(document)
+    if (!userId || document.isDestroyed || syncing.has(document) || localVersion === undefined || version <= localVersion) return
+    syncing.add(document)
     try {
-      const [userId] = await authorizedEditors(document, id)
-      if (!userId || document.isDestroyed) return
       const latest = await withDocumentAccess(userId, id, tx => tx.documentRevision.findFirst({
-        where: { documentId: id, version: { gt: version } }, orderBy: { version: "desc" },
+        where: { documentId: id, version: { gt: localVersion } }, orderBy: { version: "desc" },
         select: { version: true, state: true },
       }))
-      if (latest?.state && (await authorizedEditors(document, id)).size) {
+      if (latest?.state && (await acl.check("apply")).allowed.size) {
         apply(document, { version: latest.version, state: latest.state })
       }
     } catch {
-      // Revocation between ACL and read, or a failed check: never fail open.
       closeRoom(document)
     } finally {
-      polling.delete(document)
+      syncing.delete(document)
     }
   }
 
   return new Server({
     ...options, stopOnSignals: false, debounce, maxDebounce: 6000,
     async onListen({ instance }) {
-      timer = setInterval(() => {
-        for (const document of instance.documents.values()) void poll(document)
-      }, pollMs)
+      const reconcile = (hint?: string) => {
+        // Document changes are frequent: dispatch directly to the local room.
+        // Membership changes are rarer and may apply to several documents.
+        if (hint?.startsWith("d:")) {
+          const target = byHint.get(hint)
+          const id = target && parseRoomName(target.name)
+          if (target && id) void refresh(target, id, "hint")
+          return
+        }
+        for (const document of instance.documents.values()) {
+          const id = parseRoomName(document.name)
+          if (!id) continue
+          if (hint?.startsWith("u:") && !document.getConnections().some(c => hintKey("u", c.context.userId) === hint)) continue
+          void refresh(document, id, hint ? "hint" : "poll")
+        }
+      }
+      timer = setInterval(reconcile, Math.max(50, Math.min(pollMs, 1000)))
       timer.unref()
+      if (notifications) {
+        listener = collaborationNotifications(reconcile)
+        await listener.connect()
+      }
     },
-    async onDestroy() { clearInterval(timer) },
+    async onDestroy() {
+      clearInterval(timer)
+      await listener?.close()
+    },
     async onAuthenticate({ documentName, token }) {
       const id = parseRoomName(documentName)
       const data = await decode({ token, salt: "canvas-ticket", secret: ticketSecret() })
@@ -154,16 +177,21 @@ export function createCollaborationServer({ pollMs = 1000, debounce = 1200, ...o
       return { userId: data.sub, id }
     },
     async beforeHandleMessage({ context, document, connection }) {
-      const allowed = await authorizedEditors(document, context.id)
+      const { allowed } = await gate(document, context.id).check("message")
       if (!allowed.has(context.userId) || !document.hasConnection(connection)) throw new Error("Forbidden")
     },
     async onLoadDocument({ context, document }) {
       apply(document, await load(context))
+      const key = hintKey("d", context.id)
+      byHint.set(key, document)
+      document.once("destroy", () => {
+        if (byHint.get(key) === document) byHint.delete(key)
+      })
     },
     async onStoreDocument({ document, context }) {
       try {
         const revision = await save(context, snapshot(document))
-        if ((await authorizedEditors(document, context.id)).size) apply(document, revision)
+        if ((await gate(document, context.id).check("apply")).allowed.size) apply(document, revision)
       } catch {
         // A rejected debounced store must not crash other rooms, or let this
         // replica keep serving state it could not authorize and persist.

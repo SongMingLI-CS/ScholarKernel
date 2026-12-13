@@ -22,13 +22,16 @@ export async function withDocumentAccess<T>(
   })
 }
 
+/** One round trip for all distinct senders and recipients in this room. */
+export async function documentEditors(id: string, actors: string[]) {
+  if (!id || !actors.length) return []
+  return prisma.$queryRaw<{ userId: string; version: number }[]>`
+    SELECT "userId", version FROM sk_document_editors(${id}, ${actors}::text[])
+  `
+}
+
 export async function canEditDocument(userId: string, id: string) {
-  try {
-    return await withDocumentAccess(userId, id, async () => true)
-  } catch (error) {
-    if (error instanceof DocumentAccessDenied) return false
-    throw error
-  }
+  return !!userId && (await documentEditors(id, [userId])).length > 0
 }
 
 export function ticketSecret() {
