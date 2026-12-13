@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { Prisma, type LibraryDocument } from "../../../generated/prisma/client"
 import { withOrganization } from "@/lib/auth/rbac"
+import { projectProvidersAllowed } from "@/lib/retrieval/project-policy"
 import { searchTerms } from "@/lib/retrieval/hybrid-search"
 import type { extractLibraryDocument } from "./library-layout"
 
@@ -26,16 +27,18 @@ export function claimDocument(task: DocumentTask) {
         AND ("ingestRetryAt" IS NULL OR "ingestRetryAt" <= ${now})
       RETURNING *
     `
-    return document ?? null
+    return document ? { ...document, localOnly: !await projectProvidersAllowed(tx, task.userId) } : null
   })
 }
 
-export function renewDocument(task: DocumentTask) {
-  return withOrganization(task.userId, task.userId, "write", async tx =>
-    (await tx.$executeRaw`
+export function renewDocument(task: DocumentTask, beforeExternalBatch = false) {
+  return withOrganization(task.userId, task.userId, "write", async tx => {
+    if (beforeExternalBatch && !await projectProvidersAllowed(tx, task.userId)) throw new Error("ProviderPolicyChanged")
+    return (await tx.$executeRaw`
       UPDATE "LibraryDocument" SET "ingestLeaseUntil" = ${nextLease}
       WHERE ${identity(task)} AND status = 'processing' AND "ingestLeaseUntil" > ${now}
-    `) === 1)
+    `) === 1
+  })
 }
 
 // Both automatic retry and takeover fence the previous delivery, even if

@@ -5,8 +5,8 @@ import { createHash } from "node:crypto"
  * whenever an endpoint serves new weights under an unchanged model alias.
  * Keep the offline algorithm revision in sync with localEmbedding.
  */
-export function embeddingVersion(): string {
-  const endpoint = process.env.EMBEDDING_API_URL
+export function embeddingVersion(localOnly = false): string {
+  const endpoint = !localOnly && process.env.EMBEDDING_API_URL
   const source = endpoint
     ? ["remote", endpoint, process.env.EMBEDDING_MODEL || "text-embedding-3-small"]
     : ["offline", "signed-feature-hashing-v1"]

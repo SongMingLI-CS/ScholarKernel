@@ -68,6 +68,19 @@ describe.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!redisUrl)("document 
     return doc
   }
 
+  it("keeps restricted project inputs in a matching local vector space despite globally configured providers", async () => {
+    const { id } = await create(1)
+    await prisma.organization.update({ where: { id: userId }, data: { allowedProviders: ["ollama"] } })
+    const { ingestDocument } = await import("@/lib/document/ingest")
+    expect(await ingestDocument(task)).toBe("ready")
+    const published = await prisma.libraryDocument.findUniqueOrThrow({ where: { id } })
+    expect(published.embeddingVersion).toBe(embeddingVersion(true))
+    expect(published.embeddingVersion).not.toBe(embeddingVersion())
+    const { hybridSearch } = await import("@/lib/retrieval/hybrid-search")
+    expect((await hybridSearch({ projectId, userId, query: "paper" }))[0].documentId).toBe(id)
+    expect(calls).toHaveLength(0)
+  })
+
   it("retries only the failed and outstanding batches and publishes all passages together", async () => {
     const { id } = await create(64)
     const release = Promise.withResolvers<void>()

@@ -24,7 +24,8 @@ beforeEach(() => {
   transport.mockReset()
   sql.mockReset().mockResolvedValue([row])
   scope.mockReset().mockImplementation((_actor, _org, _mode, work) =>
-    work({ project: { findFirst: async () => ({ id: "project" }) }, $queryRaw: sql }))
+    work({ organization: { findUnique: async () => ({ allowedProviders: [] }) },
+      libraryDocument: { findFirst: async () => ({ id: "doc" }) }, project: { findFirst: async () => ({ id: "project" }) }, $queryRaw: sql }))
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
@@ -90,6 +91,7 @@ describe("bounded project lookup", () => {
   })
   it("does not retry a cancelled rerank on another provider or affect a parallel request", async () => {
     vi.stubEnv("EMBEDDING_API_URL", "")
+    vi.stubEnv("PROJECT_RERANK_PROVIDER", "cohere")
     vi.stubEnv("COHERE_API_KEY", "fixture")
     vi.stubEnv("RERANK_API_URL", "https://rerank.invalid")
     const controller = new AbortController()

@@ -43,8 +43,14 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && process.env.SCHOLAR_TEST_RLS
       vi.stubEnv("EMBEDDING_API_URL", "https://vector.invalid")
       expect(await hybridSearch({ ...input, userId: other })).toEqual([])
       expect(transport).not.toHaveBeenCalled()
+      const staleOnly = await hybridSearch(input)
+      expect(transport).not.toHaveBeenCalled()
+      await prisma.libraryDocument.updateMany({
+        where: { projectId: project.id, title: "Current vector" }, data: { embeddingVersion: embeddingVersion() },
+      })
       const lexical = await hybridSearch(input)
       expect(transport).toHaveBeenCalledOnce()
+      expect(lexical).toEqual(staleOnly)
       expect(lexical.map(hit => [hit.title, hit.source_id])).toEqual([["Lexical", "1"], ["Stale lexical", "2"]])
       // The bounded agent path must keep the two known, bilingual top hits.
       // Compare to the original 60-paper budget on a corpus larger than both budgets.

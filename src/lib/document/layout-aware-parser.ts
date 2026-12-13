@@ -200,11 +200,12 @@ export async function parseLayoutAwareDocument(input: {
   buffer: Buffer
   filename: string
   mimeType?: string
+  localOnly?: boolean
 }): Promise<LayoutParseResult> {
   const warnings: string[] = []
   const format = detectFormat(input.filename, input.mimeType)
 
-  const external = await callExternalLayoutParser(input.buffer, input.filename, input.mimeType, warnings)
+  const external = input.localOnly ? null : await callExternalLayoutParser(input.buffer, input.filename, input.mimeType, warnings)
   if (external?.text) {
     // 外部解析器已产出最终阅读顺序：只在有坐标块时按栏重排，禁止纯文本启发式再次改写。
     const reordered = applyColumnReorder(external.text, external.blocks)

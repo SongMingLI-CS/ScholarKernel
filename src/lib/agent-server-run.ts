@@ -68,7 +68,7 @@ async function executeAgent(input: AgentRunInput, limit: number, hooks?: AgentEx
 
   const projectSources = limit && input.userId && input.projectId
     ? await (await import("@/lib/retrieval/hybrid-search")).hybridSearch({
-        userId: input.userId, projectId: input.projectId, query: input.userInput, limit, signal: input.signal,
+        userId: input.userId, projectId: input.projectId, query: input.userInput, limit, signal: input.signal, localOnly: input.localOnly,
       }) : undefined
   input.signal?.throwIfAborted()
   const executor = new AgentExecutor(

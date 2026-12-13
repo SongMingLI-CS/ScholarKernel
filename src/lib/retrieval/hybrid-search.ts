@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { Prisma } from "../../../generated/prisma/client"
+import { configuredProjectReranker, projectProvidersAllowed, type ProjectReranker } from "./project-policy"
 import { embeddingVersion } from "./embedding-version"
 import { appPath } from "@/lib/app-path"
 import { rerankAcademicHits } from "@/lib/document/rerank-gateway"
@@ -39,12 +40,12 @@ class EmbeddingProviderError extends Error {
   }
 }
 
-type EmbeddingOptions = { signal?: AbortSignal; timeoutMs?: number }
+type EmbeddingOptions = { signal?: AbortSignal; timeoutMs?: number; localOnly?: boolean }
 
 /** Ingestion remains fail-closed. Never replace an unavailable remote space with feature hashing. */
 export async function embedTexts(texts: string[], opts: EmbeddingOptions = {}) {
   opts.signal?.throwIfAborted()
-  const url = process.env.EMBEDDING_API_URL
+  const url = !opts.localOnly && process.env.EMBEDDING_API_URL
   if (!url) return texts.map(localEmbedding)
   const vectors: number[][] = []
   for (let i = 0; i < texts.length; i += 32) {
@@ -79,7 +80,9 @@ export async function embedTexts(texts: string[], opts: EmbeddingOptions = {}) {
       throw new EmbeddingProviderError("InvalidEmbeddings")
     }
     data.sort((a, b) => a.index - b.index).forEach(({ index, embedding }, order) => {
-      if (index !== order || !Array.isArray(embedding) || embedding.length !== 1536 || !embedding.every(Number.isFinite)) {
+      if (index !== order || !Array.isArray(embedding) || embedding.length !== 1536 ||
+          !embedding.every(x => Number.isFinite(x) && Number.isFinite(Math.fround(x))) ||
+          !embedding.some(x => Math.fround(x) !== 0)) {
         throw new EmbeddingProviderError("InvalidEmbeddings")
       }
       vectors.push(embedding)
@@ -99,22 +102,44 @@ export type LibraryHit = {
   sectionTitle: string | null; page: number | null; bbox: number[] | null; documentId: string; chunkId: string
 }
 
-export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean; signal?: AbortSignal }): Promise<LibraryHit[]> {
+export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean; signal?: AbortSignal; localOnly?: boolean }): Promise<LibraryHit[]> {
   const { userId, projectId, query, signal } = input
   signal?.throwIfAborted()
   const limit = Math.max(1, Math.min(100, input.limit ?? 8))
   const recall = Math.max(40, limit * 4)
+  const boundedQuery = query.slice(0, 4000)
+  const terms = Array.from(new Set(searchTerms(boundedQuery))).slice(0, 48).join(" | ")
+  if (!terms) return []
   const { withOrganization } = await import("@/lib/auth/rbac")
-  const project = await withOrganization(userId, userId, "read", tx =>
-    tx.project.findFirst({ where: { id: projectId, userId, organizationId: userId }, select: { id: true } }))
+  const configured = configuredProjectReranker()
+  const project = await withOrganization(userId, userId, "read", async tx => {
+    const owner = await tx.project.findFirst({
+      where: { id: projectId, userId, organizationId: userId }, select: { id: true },
+    })
+    if (!owner) return null
+    const remoteConfigured = !!process.env.EMBEDDING_API_URL || configured !== "lexical"
+    const localOnly = !!input.localOnly || (remoteConfigured && !await projectProvidersAllowed(tx, userId))
+    const version = embeddingVersion(localOnly)
+    // Legacy and stale-only projects need FTS, not a paid query embedding.
+    const skipEmbedding = !!process.env.EMBEDDING_API_URL && !localOnly && !await tx.libraryDocument.findFirst({
+      where: { userId, organizationId: userId, projectId, status: "ready", embeddingVersion: version },
+      select: { id: true },
+    })
+    return { localOnly, version, skipEmbedding }
+  })
   signal?.throwIfAborted()
   if (!project) return []
   return traced("retrieval.hybrid", { limit }, async span => {
     let vector: number[] | undefined
     try {
-      const [embedding] = await traced("retrieval.embedding", {}, () =>
-        embedTexts([query.slice(0, 4000)], { signal, timeoutMs: 3000 }))
-      vector = embedding
+      if (project.skipEmbedding) {
+        span.setAttribute("retrieval.fallback_reason", "NoCurrentIndex")
+      } else {
+        const [embedding] = await traced("retrieval.embedding", {}, () =>
+          embedTexts([boundedQuery], { signal, timeoutMs: 3000, localOnly: project.localOnly }))
+        if (embeddingVersion(project.localOnly) === project.version) vector = embedding
+        else span.setAttribute("retrieval.fallback_reason", "EmbeddingVersionChanged")
+      }
     } catch (error) {
       signal?.throwIfAborted()
       if (!(error instanceof EmbeddingProviderError)) throw error
@@ -122,21 +147,20 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
     }
     signal?.throwIfAborted()
     span.setAttribute("retrieval.mode", vector ? "hybrid" : "fts-only")
-    const terms = Array.from(new Set(searchTerms(query))).slice(0, 48).join(" | ")
-    if (!vector && !terms) return []
+    let projectProvider: ProjectReranker = "lexical"
     // Limit before WindowAgg with deterministic ID ties. A missing or old
     // fingerprint may still match FTS, but never shares the current vector space.
     const semantic = vector ? Prisma.sql`
       SELECT id, (row_number() OVER (ORDER BY distance, id))::integer AS rank FROM (
         SELECT id, embedding <=> ${JSON.stringify(vector)}::vector AS distance
-        FROM eligible WHERE embedding IS NOT NULL AND "embeddingVersion" = ${embeddingVersion()}
+        FROM eligible WHERE embedding IS NOT NULL AND "embeddingVersion" = ${project.version}
         ORDER BY distance, id LIMIT ${recall}
       ) nearest
     ` : Prisma.sql`SELECT NULL::text AS id, NULL::integer AS rank WHERE false`
     const rows = await traced("retrieval.db", { recall }, () =>
-      withOrganization(userId, userId, "read", tx => {
+      withOrganization(userId, userId, "read", async tx => {
         signal?.throwIfAborted()
-        return tx.$queryRaw<Candidate[]>`
+        const candidates = await tx.$queryRaw<Candidate[]>`
           WITH eligible AS NOT MATERIALIZED (
             SELECT c.id, c."documentId", d.title, d.doi, d."arxivId", c."text", c."sectionTitle", c.page, c.bbox, c.embedding, c.tsv, d."embeddingVersion"
             FROM "DocumentChunk" c JOIN "LibraryDocument" d ON d.id = c."documentId"
@@ -152,6 +176,11 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
             UNION ALL SELECT id, 'fts', rank FROM lexical
           ) r JOIN eligible e ON e.id = r.id ORDER BY r.rank, r.channel
         `
+        if (candidates.length && !project.localOnly && configured !== "lexical" &&
+            configured === configuredProjectReranker() && await projectProvidersAllowed(tx, userId)) {
+          projectProvider = configured
+        }
+        return candidates
       }))
     signal?.throwIfAborted()
     span.setAttribute("retrieval.rows", rows.length)
@@ -181,7 +210,7 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
     }
     const candidates = Array.from(byPaper.values())
     const result = await traced("retrieval.rerank", {}, () =>
-      rerankAcademicHits(query, candidates, { finalTopK: limit, recallLimit: recall, signal }))
+      rerankAcademicHits(boundedQuery, candidates, { finalTopK: limit, recallLimit: recall, signal, projectProvider }))
     signal?.throwIfAborted()
     span.setAttribute("retrieval.candidates", result.recallCount)
     span.setAttribute("retrieval.results", result.hits.length)

@@ -47,13 +47,13 @@ export async function pdfPassages(buffer: Buffer) {
   }
 }
 
-async function filePassages(doc: LibraryDocument) {
+async function filePassages(doc: LibraryDocument, localOnly: boolean) {
   const body = await objectStore().read(doc.objectKey!, doc.size!)
   const buffer = Buffer.from(await new Response(body).arrayBuffer())
   if (buffer.byteLength !== doc.size || (doc.mimeType === "application/pdf" && buffer.toString("ascii", 0, 5) !== "%PDF-")) {
     throw new Error("InvalidUpload")
   }
-  const parsed = await parseLayoutAwareDocument({ buffer, filename: doc.title, mimeType: doc.mimeType ?? undefined })
+  const parsed = await parseLayoutAwareDocument({ buffer, localOnly, filename: doc.title, mimeType: doc.mimeType ?? undefined })
   if (parsed.format === "pdf") {
     const blocks = parsed.layoutBlocks
     if (parsed.parser === "external" && blocks?.length && blocks.every(b =>
@@ -74,15 +74,15 @@ async function filePassages(doc: LibraryDocument) {
   return parsed.chunks.map(c => ({ text: c.text, sectionTitle: c.metadata.section, page: c.metadata.page ?? 1 }))
 }
 
-export async function extractLibraryDocument(doc: LibraryDocument) {
+export async function extractLibraryDocument(doc: LibraryDocument, localOnly = false) {
   let title = doc.title
   let raw: Passage[]
   if (doc.objectKey) {
-    raw = await filePassages(doc)
+    raw = await filePassages(doc, localOnly)
   } else {
     const identifier = doc.doi || doc.arxivId
     let abstract = doc.content
-    if (!abstract && identifier) {
+    if (!localOnly && !abstract && identifier) {
       const results = await searchScholarlySources(identifier, 8)
       const hit = results.find(r => (doc.doi && r.doi === doc.doi) || (doc.arxivId && r.arxivId === doc.arxivId))
       if (hit) {

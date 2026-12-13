@@ -38,10 +38,10 @@ export async function ingestDocument(task: DocumentTask) {
   let phase: IngestFailure = "extract_failed"
   try {
     const { extractLibraryDocument } = await import("./library-layout")
-    const extracted = await extractLibraryDocument(doc)
+    const extracted = await extractLibraryDocument(doc, doc.localOnly)
     signal.throwIfAborted()
     phase = "embedding_failed"
-    const version = embeddingVersion()
+    const version = embeddingVersion(doc.localOnly)
     const hashes = extracted.chunks.map(chunk => inputHash(chunk.text))
     const unique = new Map(hashes.map((hash, i) => [hash, extracted.chunks[i].text]))
     const cached = await reusableHashes(task, version, Array.from(unique.keys()))
@@ -50,15 +50,15 @@ export async function ingestDocument(task: DocumentTask) {
     for (let offset = 0; offset < missing.length; offset += batchSize) {
       const batch = missing.slice(offset, offset + batchSize)
       signal.throwIfAborted()
-      if (!await renewDocument(task)) return "stale" as const
-      if (embeddingVersion() !== version) throw new Error("EmbeddingVersionChanged")
-      const vectors = await embedTexts(batch.map(([, text]) => text), { signal })
+      if (!await renewDocument(task, !doc.localOnly && !!process.env.EMBEDDING_API_URL)) return "stale" as const
+      if (embeddingVersion(doc.localOnly) !== version) throw new Error("EmbeddingVersionChanged")
+      const vectors = await embedTexts(batch.map(([, text]) => text), { signal, localOnly: doc.localOnly })
       signal.throwIfAborted()
-      if (embeddingVersion() !== version) throw new Error("EmbeddingVersionChanged")
+      if (embeddingVersion(doc.localOnly) !== version) throw new Error("EmbeddingVersionChanged")
       if (!await checkpointBatch(task, version, batch.map(([hash]) => hash), vectors)) return "stale" as const
     }
     signal.throwIfAborted()
-    if (embeddingVersion() !== version) throw new Error("EmbeddingVersionChanged")
+    if (embeddingVersion(doc.localOnly) !== version) throw new Error("EmbeddingVersionChanged")
     phase = "index_failed"
     return await publishDocument(task, version, hashes, extracted) ? "ready" as const : "stale" as const
   } catch (error) {

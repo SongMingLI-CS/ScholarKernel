@@ -138,7 +138,7 @@ export function sanitizeRerankScores(
   return out.length ? out : null
 }
 
-async function cohereRerank(query: string, docs: string[], signal: AbortSignal): Promise<RerankScore[] | null> {
+async function cohereRerank(query: string, docs: string[], signal: AbortSignal, topK: number): Promise<RerankScore[] | null> {
   const apiKey = safeEnv("COHERE_API_KEY")
   if (!apiKey || docs.length === 0) return null
 
@@ -148,12 +148,12 @@ async function cohereRerank(query: string, docs: string[], signal: AbortSignal):
       "content-type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     },
-    signal,
+    signal, redirect: "error",
     body: JSON.stringify({
       model: "rerank-english-v3.0",
       query,
       documents: docs,
-      top_n: Math.min(docs.length, RETRIEVAL_RECALL_TOP_K),
+      top_n: Math.min(docs.length, topK),
     }),
   })
   if (!res.ok) return null
@@ -174,7 +174,7 @@ async function bgeRerankViaHttp(query: string, docs: string[], signal: AbortSign
   const res = await fetch(url, {
     method: "POST",
     headers,
-    signal,
+    signal, redirect: "error",
     body: JSON.stringify({
       model: safeEnv("RERANK_MODEL") || "BAAI/bge-reranker-large",
       query,
@@ -272,25 +272,38 @@ export type RerankGatewayResult = {
 export async function rerankAcademicHits(
   query: string,
   hits: AcademicSearchHit[],
-  opts?: { finalTopK?: number; recallLimit?: number; signal?: AbortSignal }
+  opts?: {
+    finalTopK?: number; recallLimit?: number; signal?: AbortSignal
+    /** Already scoped and deduplicated by document ID; never use the public provider chain. */
+    projectProvider?: RerankGatewayResult["rerankProvider"]
+  }
 ): Promise<RerankGatewayResult> {
   opts?.signal?.throwIfAborted()
   const recallLimit = opts?.recallLimit ?? RETRIEVAL_RECALL_TOP_K
   const finalTopK = opts?.finalTopK ?? RERANK_FINAL_TOP_K
   // 去重放在召回侧：重复条目不应占用 Top-K 名额，也不应产生重复引用
-  const recall = dedupeAcademicHits(hits).slice(0, recallLimit)
+  const project = opts?.projectProvider
+  const recall = (project === undefined ? dedupeAcademicHits(hits) : hits).slice(0, recallLimit)
   if (recall.length === 0) {
     return { hits: [], recallCount: 0, rerankProvider: "lexical" }
   }
 
-  const docs = recall.map(hitToRerankDoc)
-  let scores = await requestRerankScores("cohere", docs.length, (signal) => cohereRerank(query, docs, signal), opts?.signal)
-  let provider: RerankGatewayResult["rerankProvider"] = "cohere"
-
-  if (!scores) {
-    scores = await requestRerankScores("bge-http", docs.length, (signal) => bgeRerankViaHttp(query, docs, signal), opts?.signal)
+  // Never include the private preview URL, document IDs or chunk IDs in model input.
+  const docs = project === undefined ? recall.map(hitToRerankDoc) :
+    recall.map(hit => [hit.title, hit.snippet].filter(Boolean).join("\n"))
+  let provider: RerankGatewayResult["rerankProvider"] = "lexical"
+  let scores: RerankScore[] | null = null
+  if (project === undefined || project === "cohere") {
+    const topK = project ? finalTopK : RETRIEVAL_RECALL_TOP_K
+    scores = await requestRerankScores("cohere", docs.length, signal => cohereRerank(query, docs, signal, topK), opts?.signal)
+    provider = "cohere"
+  }
+  if (!scores && (project === undefined || project === "bge-http")) {
+    scores = await requestRerankScores("bge-http", docs.length, signal => bgeRerankViaHttp(query, docs, signal), opts?.signal)
     provider = "bge-http"
   }
+  // A partial project ranking must not silently discard the remaining papers.
+  if (project && scores && scores.length < Math.min(finalTopK, recall.length)) scores = null
   opts?.signal?.throwIfAborted()
   if (!scores) {
     scores = sanitizeRerankScores(lexicalRerankScores(query, docs), docs.length)
