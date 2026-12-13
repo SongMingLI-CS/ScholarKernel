@@ -28,8 +28,10 @@ export async function POST(req: Request) {
   if (!canDispatchAgentJobs()) return jsonError("Agent worker queue is not configured", 503)
   try {
     const job = await submitAgentJob(userId, input, key)
+    // Idempotent submission may find a job already requeued after a takeover.
     if (job.status === "pending") after(() => dispatchAgentJob({
       id: job.id, executionAttempt: job.executionAttempt, eventSequence: job.eventSequence,
+      workerGeneration: job.workerGeneration,
     }, "run_job"))
     const response: JobAccepted = { jobId: job.id, status: job.status, streamUrl: appPath(`/api/agent/jobs/${job.id}/stream`) }
     return jsonOk(response, { status: 202, headers: { "Cache-Control": "no-store" } })

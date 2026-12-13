@@ -153,3 +153,54 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
     }
   }, 25_000,
 )
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")(
+  "retains a single hosted hold across takeover and expires jobs past their hard deadline",
+  async () => {
+    vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    const { prisma } = await import("@/lib/prisma")
+    const { creditBalance } = await import("@/lib/billing/ledger")
+    const { recordTokenUsage } = await import("@/lib/billing/token-audit")
+    const { submitAgentJob, claimAgentJob, finishAgentJob, getStreamJobStatus } = await import("@/lib/agent-job-store")
+    const { requeueAbandonedJob } = await import("@/lib/agent-job-lease")
+    const userId = randomUUID()
+    await prisma.user.create({ data: { id: userId } })
+    try {
+      await creditBalance({ userId, amountMicroUsd: 1_000_000n, idempotencyKey: "test:" + userId, type: "grant" })
+      const input = { userInput: "recover review", provider: { providerId: "openai" as const, model: "gpt-4o" } }
+      const { id } = await submitAgentJob(userId, input, null)
+      await claimAgentJob(id, 1)
+      await recordTokenUsage({
+        userId, jobId: id, executionAttempt: 1, idempotencyKey: "usage:" + id,
+        modelUsed: "gpt-4o", inputTokens: 40, outputTokens: 10,
+      })
+      await prisma.agentJob.update({ where: { id }, data: { workerLeaseUntil: new Date(0) } })
+      expect(await requeueAbandonedJob(id, 1, 0)).toBe(true)
+      await claimAgentJob(id, 1, 0, 1)
+      const result = { final: "done", nodes: [], sources: [] }
+      const writes = await Promise.all([finishAgentJob(id, result, 1, 1), finishAgentJob(id, result, 1, 1)])
+      expect(writes.filter(Boolean)).toHaveLength(1)
+      const entries = await prisma.billingLedger.findMany({ where: { jobId: id } })
+      expect(entries).toHaveLength(2)
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "reserve", executionAttempt: 1 }),
+        expect.objectContaining({ type: "settle", executionAttempt: 1, amountMicroUsd: -200n }),
+      ]))
+      const timeout = await submitAgentJob(userId, input, null)
+      await claimAgentJob(timeout.id, 1)
+      await prisma.agentJob.update({
+        where: { id: timeout.id }, data: { workerLeaseUntil: new Date(0), executionDeadline: new Date(0) },
+      })
+      expect(await requeueAbandonedJob(timeout.id, 1, 0)).toBe(false)
+      expect(await getStreamJobStatus(timeout.id)).toMatchObject({ status: "error", workerGeneration: 0 })
+      expect(await prisma.billingLedger.count({ where: { jobId: timeout.id, type: "expire" } })).toBe(1)
+      expect(await prisma.userBilling.findUnique({ where: { userId } })).toMatchObject({
+        heldMicroUsd: 0n, balanceMicroUsd: 999_800n,
+      })
+    } finally {
+      await prisma.user.deleteMany({ where: { id: userId } })
+      await prisma.$disconnect()
+      vi.unstubAllEnvs()
+    }
+  },
+)
