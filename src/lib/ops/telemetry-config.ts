@@ -15,6 +15,16 @@ export function telemetryConfig(env: Record<string, string | undefined>) {
   const base = url("OTEL_EXPORTER_OTLP_ENDPOINT", "otlp")
   const traces = url("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "otlp") ?? (base && base.replace(/\/$/, "") + "/v1/traces")
   const metrics = url("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "metrics")
+  // The SDK merges common headers into each signal, even when per-signal
+  // headers are set. An override must not forward a token to another origin.
+  if (value("OTEL_EXPORTER_OTLP_HEADERS")) {
+    const origins = new Set([base, traces, metrics].flatMap(endpoint => endpoint ? [new URL(endpoint).origin] : []))
+    if (origins.size > 1 || issues.length) {
+      for (const signal of ["otlp", "metrics"] as const) {
+        issues.push({ signal, issue: "unsafe-shared:OTEL_EXPORTER_OTLP_HEADERS" })
+      }
+    }
+  }
   const raw = value("OTEL_METRIC_EXPORT_INTERVAL") || "30000"
   const interval = Number(raw)
   if (!/^\d+$/.test(raw) || interval < 5000 || interval > 60000) {

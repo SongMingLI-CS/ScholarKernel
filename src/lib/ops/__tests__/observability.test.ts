@@ -32,6 +32,23 @@ it("requires explicit metrics opt-in and valid endpoints without printing secret
   }
 })
 
+it("never reuses a shared header across different signal destinations", () => {
+  const split = {
+    ENCRYPTION_SECRET: "fixture", OTEL_EXPORTER_OTLP_ENDPOINT: "https://a.invalid",
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://b.invalid/v1/metrics",
+    OTEL_EXPORTER_OTLP_METRICS_HEADERS: "authorization=fixture-b",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "authorization=fixture-a",
+  }
+  expect(checkIntegrations(split, ["otlp", "metrics"]).ok).toBe(true)
+  const unsafe = { ...split, OTEL_EXPORTER_OTLP_HEADERS: "x-private=fixture-secret" }
+  const result = checkIntegrations(unsafe)
+  expect(result.ok).toBe(false)
+  expect(result.services.metrics.status).toBe("invalid")
+  expect(result.services.otlp.status).toBe("invalid")
+  expect(JSON.stringify(result)).not.toContain("fixture")
+  expect(checkIntegrations({ ...unsafe, OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://a.invalid/v1/metrics" }).ok).toBe(true)
+})
+
 // Exercise the installed SDK and wire format, not just an exporter mock. Only
 // listen on an ephemeral loopback port; clear inherited SDK options and headers.
 it.each([true, false])("exports bounded metrics and only opted-in, sanitized spans (tracing=%s)", async tracing => {
