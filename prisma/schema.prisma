@@ -401,10 +401,31 @@ model LibraryDocument {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   chunks         DocumentChunk[]
+  ingestGeneration Int      @default(0)
+  ingestFailures   Int      @default(0)
+  ingestLeaseUntil DateTime?
+  ingestRetryAt    DateTime?
+  ingestError      String?
+  embeddingVersion String?
+  checkpoints      DocumentIngestCheckpoint[]
+
+  @@index([status, ingestLeaseUntil])
 
   @@unique([projectId, sourceKey])
   @@index([userId, organizationId, projectId, status])
   @@index([status, updatedAt])
+}
+
+// Worker-only, transient vectors. Reuse exact input within a single document
+// and model revision, never across tenants. Published chunks live separately.
+model DocumentIngestCheckpoint {
+  documentId       String
+  document         LibraryDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  inputHash        String
+  embeddingVersion String
+  embedding        Unsupported("vector(1536)")
+
+  @@id([documentId, inputHash])
 }
 
 model DocumentChunk {

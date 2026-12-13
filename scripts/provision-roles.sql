@@ -49,14 +49,14 @@ GRANT UPDATE ("organizationId") ON "OrganizationMember" TO :"worker_role";
 GRANT UPDATE ("runtimeKeys", "updatedAt") ON "UserSetting" TO :"worker_role";
 GRANT SELECT, DELETE ON "Conversation", "AgentJob" TO :"worker_role";
 GRANT SELECT, UPDATE, DELETE ON "LibraryDocument" TO :"worker_role";
-GRANT SELECT, INSERT, DELETE ON "DocumentChunk" TO :"worker_role";
+GRANT SELECT, INSERT, DELETE ON "DocumentChunk", "DocumentIngestCheckpoint" TO :"worker_role";
 GRANT SELECT ON sk_agent_queue, sk_document_queue, sk_retention_queue, sk_rotation_queue TO :"worker_role";
 
 -- Reject broad default grants or previously privileged logins rather than
 -- quietly inheriting cross-role access from the deployment environment.
 SELECT NOT EXISTS (
   SELECT FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND (
-    (c.relname IN ('sk_agent_queue','sk_document_queue','sk_retention_queue','sk_rotation_queue')
+    (c.relname IN ('sk_agent_queue','sk_document_queue','sk_retention_queue','sk_rotation_queue','DocumentIngestCheckpoint')
       AND has_table_privilege(:'app_role', c.oid, 'SELECT,INSERT,UPDATE,DELETE'))
     OR (c.relname IN ('User','Account','Session','VerificationToken','BillingWebhookEvent')
       AND has_table_privilege(:'worker_role', c.oid, 'SELECT,INSERT,UPDATE,DELETE'))
