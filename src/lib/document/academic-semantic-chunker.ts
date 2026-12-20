@@ -1,10 +1,12 @@
 import { z } from "zod"
+import { ensureTextBudget, PARSE_LIMITS } from "./parse-limits"
 
 import type { LayoutTextBlock, PageGeometry } from "@/lib/document/column-reorder"
 
 export const AcademicChunkMetadataSchema = z.object({
   section: z.string().min(1),
   page: z.number().int().positive().optional(),
+  pageBasis: z.enum(["line_match", "estimated", "unknown"]).optional(),
   index: z.number().int().nonnegative(),
 })
 
@@ -108,7 +110,7 @@ function matchSectionKeyword(text: string): string | null {
 
 export function detectSectionTitle(line: string): string | null {
   const trimmed = line.trim()
-  if (!trimmed) return null
+  if (!trimmed || trimmed.length > 512) return null
 
   const md = trimmed.match(MARKDOWN_HEADING_RE)
   if (md) {
@@ -141,26 +143,26 @@ export function detectSectionTitle(line: string): string | null {
   return matchSectionKeyword(zh[1]!)
 }
 
-function buildLinePageMap(blocks: LayoutTextBlock[]): Map<string, number> {
-  const map = new Map<string, number>()
+function buildLinePageMap(blocks: LayoutTextBlock[]) {
+  const map = new Map<string, number | null>()
+  if (blocks.length > PARSE_LIMITS.coordinateBlocks) return map
   for (const b of blocks) {
+    if (!Number.isSafeInteger(b.page) || b.page < 1 || b.page > PARSE_LIMITS.coordinatePages) continue
     const key = b.text.trim()
-    if (key.length >= 4 && !map.has(key)) map.set(key, b.page)
+    if (key.length < 4) continue
+    if (!map.has(key)) map.set(key, b.page)
+    else if (map.get(key) !== b.page) map.set(key, null)
   }
   return map
 }
 
-function inferPageForText(text: string, linePageMap: Map<string, number>): number | undefined {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  for (const line of lines) {
-    if (line.length < 4) continue
-    const direct = linePageMap.get(line)
-    if (direct) return direct
-    for (const [key, page] of linePageMap) {
-      if (line.includes(key) || key.includes(line)) return page
-    }
+function inferPageForText(text: string, linePageMap: Map<string, number | null>): number | undefined {
+  if (!linePageMap.size) return
+  // Shared headings and short substrings cannot identify a unique page.
+  for (const [value] of text.matchAll(/[^\r\n]+/g)) {
+    const page = linePageMap.get(value.trim())
+    if (page) return page
   }
-  return undefined
 }
 
 function estimatePageFromOffset(
@@ -174,50 +176,34 @@ function estimatePageFromOffset(
   return Math.min(pages, Math.max(1, Math.ceil(ratio * pages)))
 }
 
-type RawSection = {
-  title: string
-  lines: string[]
-  startOffset: number
-}
+type RawSection = { title: string; body: string; startOffset: number }
 
 function splitIntoSections(text: string): RawSection[] {
-  const lines = text.split(/\r?\n/)
   const sections: RawSection[] = []
-  let current: RawSection = { title: "Preamble", lines: [], startOffset: 0 }
-  let offset = 0
-
-  for (const line of lines) {
-    const section = detectSectionTitle(line)
-    if (section && current.lines.length > 0) {
-      sections.push(current)
-      current = { title: section, lines: [line], startOffset: offset }
-    } else if (section) {
-      current = { title: section, lines: [line], startOffset: offset }
-    } else {
-      current.lines.push(line)
+  let title = "Preamble"
+  let startOffset = 0
+  const append = (end: number) => {
+    const body = text.slice(startOffset, end).trim()
+    if (!body) return
+    // Preserve the legacy grouping of short, unnamed sections without splitting the whole file into lines.
+    const previous = sections.at(-1)
+    if (previous && (title === "Preamble" || title === "Document") && body.length < 80) {
+      previous.body = text.slice(previous.startOffset, end).trim()
+      return
     }
-    offset += line.length + 1
+    if (sections.length >= PARSE_LIMITS.chunks) throw new Error("InvalidChunkCount")
+    sections.push({ title, body, startOffset })
   }
-
-  if (current.lines.length) sections.push(current)
-  if (!sections.length) sections.push({ title: "Document", lines, startOffset: 0 })
+  // Scan line spans rather than allocating an array for every newline up front.
+  for (const match of text.matchAll(/[^\n]+/g)) {
+    const section = detectSectionTitle(match[0])
+    if (!section) continue
+    append(match.index)
+    startOffset = match.index
+    title = section
+  }
+  append(text.length)
   return sections
-}
-
-function mergeTinySections(sections: RawSection[], minChars = 80): RawSection[] {
-  if (sections.length <= 1) return sections
-  const merged: RawSection[] = []
-  for (const sec of sections) {
-    const body = sec.lines.join("\n").trim()
-    const isNamedSection = sec.title !== "Preamble" && sec.title !== "Document"
-    if (body.length < minChars && merged.length && !isNamedSection) {
-      const prev = merged[merged.length - 1]!
-      prev.lines.push(...sec.lines)
-    } else {
-      merged.push({ ...sec, lines: [...sec.lines] })
-    }
-  }
-  return merged
 }
 
 export type SemanticChunkInput = {
@@ -231,22 +217,21 @@ export type SemanticChunkInput = {
  * 不使用固定 Token 步长截断；每个 Chunk 对应完整学术段落。
  */
 export function semanticChunkAcademicText(input: SemanticChunkInput): AcademicChunk[] {
+  ensureTextBudget(input.text)
   const normalized = input.text.replace(/\r\n/g, "\n").trim()
   if (!normalized) return []
 
   const linePageMap = buildLinePageMap(input.blocks ?? [])
-  const sections = mergeTinySections(splitIntoSections(normalized))
+  const sections = splitIntoSections(normalized)
   const chunks: AcademicChunk[] = []
 
   sections.forEach((sec, index) => {
-    const body = sec.lines.join("\n").trim()
+    const body = sec.body
     if (!body) return
 
-    // 优先级：坐标块命中的真实页码 → 按字符偏移估算 → 未知时回落第 1 页
-    const page =
-      inferPageForText(body, linePageMap) ??
-      estimatePageFromOffset(sec.startOffset, normalized.length, input.pageGeometries ?? []) ??
-      1
+    // A matching line or an offset is a hint. No pagination means no page.
+    const match = inferPageForText(body, linePageMap)
+    const page = match ?? estimatePageFromOffset(sec.startOffset, normalized.length, input.pageGeometries ?? [])
 
     chunks.push(
       AcademicChunkSchema.parse({
@@ -254,6 +239,7 @@ export function semanticChunkAcademicText(input: SemanticChunkInput): AcademicCh
         metadata: {
           section: sec.title,
           ...(page ? { page } : {}),
+          pageBasis: match ? "line_match" : page ? "estimated" : "unknown",
           index,
         },
       })
@@ -300,7 +286,8 @@ export function formatAcademicChunksForContext(chunks: AcademicChunk[], maxChunk
   if (!selected.length) return ""
 
   const lines = selected.map((c) => {
-    const pageTag = c.metadata.page ? ` (p.${c.metadata.page})` : ""
+    const pageTag = c.metadata.page && (c.metadata.pageBasis === "line_match" || c.metadata.pageBasis === "estimated")
+      ? ` (≈p.${c.metadata.page})` : ""
     return [`## [${c.metadata.section}${pageTag}]`, c.text.trim(), ""].join("\n")
   })
   return ["[学术语义切片 — 按章节边界切割，含 LaTeX 公式]", ...lines, "---", ""].join("\n")

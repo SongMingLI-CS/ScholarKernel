@@ -1,4 +1,5 @@
-import { recordOperation } from "@/lib/ops/observability"
+import { recoveryPage, scanRecovery, type RecoveryCursor } from "@/lib/recovery-scan"
+import { recordRecovery, recordOperation } from "@/lib/ops/observability"
 import { context, propagation } from "@opentelemetry/api"
 import { Queue, UnrecoverableError, Worker } from "bullmq"
 import { Prisma } from "../../../generated/prisma/client"
@@ -18,7 +19,11 @@ export async function closeDocumentQueue() {
 }
 
 export async function enqueueDocuments(docs: Task[], url = process.env.REDIS_URL, delay = 0) {
-  if (!docs.length) return
+  await dispatchDocuments(docs, url, delay)
+}
+
+async function dispatchDocuments(docs: Task[], url: string | undefined, delay: number) {
+  if (!docs.length) return true
   if (!url) throw new Error("QueueUnavailable")
   if (!state.scholarDocumentQueue) {
     const queue = new Queue<Task>(name, {
@@ -44,40 +49,55 @@ export async function enqueueDocuments(docs: Task[], url = process.env.REDIS_URL
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("QueueTimeout")), 3000) }),
     ])
     recordOperation("document.dispatch", started, "ok")
+    return true
   } catch {
     // The durable queued rows are reconciled by each worker during Redis recovery.
     recordOperation("document.dispatch", started, "deferred")
     console.warn("[library] dispatch deferred to queue reconciliation")
+    return false
   } finally {
     clearTimeout(timer)
   }
 }
 
-/** Recover both a lost dispatch and a hard-interrupted consumer. Only the
- * metadata view is unscoped; every write checks tenant, generation and time. */
+type Candidate = DocumentTask & { due: Date }
+const cursors = new Map<string, RecoveryCursor>()
+
+function advance(key: string, cursor?: RecoveryCursor) {
+  if (cursor) cursors.set(key, cursor)
+  else cursors.delete(key)
+}
+
+/** Only the metadata view is unscoped. A failed row cannot monopolize
+ * reconciliation, and queued work still uses one bounded BullMQ batch. */
 export async function reconcileDocuments(redisUrl: string, userId?: string) {
   const filter = userId ? Prisma.sql`AND "userId" = ${userId}` : Prisma.empty
   const now = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`
-  const expired = await prisma.$queryRaw<DocumentTask[]>`
-    SELECT id, "userId", "ingestGeneration" FROM sk_document_queue
+  const stale = "lease:" + (userId ?? "")
+  const queued = "queue:" + (userId ?? "")
+  const expired = await scanRecovery<Candidate>(cursors.get(stale), (after, limit) => prisma.$queryRaw<Candidate[]>`
+    SELECT id, "userId", "ingestGeneration", "ingestLeaseUntil" AS due FROM sk_document_queue
     WHERE status = 'processing' AND "ingestLeaseUntil" <= ${now} ${filter}
-    ORDER BY "ingestLeaseUntil", id LIMIT 200
-  `
-  for (const task of expired) {
-    try {
-      await failDocument(task, "lease_expired")
-    } catch {
-      // A removed membership must not block recovery for other tenants.
-      console.warn("[library] lease recovery deferred")
-    }
-  }
-  const pending = await prisma.$queryRaw<DocumentTask[]>`
-    SELECT id, "userId", "ingestGeneration" FROM sk_document_queue
+    ${after ? Prisma.sql`AND ("ingestLeaseUntil", id) > (${after.due}, ${after.id})` : Prisma.empty}
+    ORDER BY "ingestLeaseUntil", id LIMIT ${limit}
+  `, task => failDocument(task, "lease_expired"), 200)
+  advance(stale, expired.next)
+  recordRecovery("document_expired", expired)
+  if (expired.deferred) console.warn("[library] lease recovery deferred", expired.deferred)
+
+  const start = performance.now()
+  const { tasks, next } = await recoveryPage<Candidate>(cursors.get(queued), (after, limit) => prisma.$queryRaw<Candidate[]>`
+    SELECT id, "userId", "ingestGeneration", "updatedAt" AS due FROM sk_document_queue
     WHERE status = 'queued' AND ("ingestRetryAt" IS NULL OR "ingestRetryAt" <= ${now})
       AND ("ingestGeneration" > 0 OR "updatedAt" < ${now} - INTERVAL '30 seconds') ${filter}
-    ORDER BY "updatedAt", id LIMIT 200
-  `
-  await enqueueDocuments(pending, redisUrl)
+    ${after ? Prisma.sql`AND ("updatedAt", id) > (${after.due}, ${after.id})` : Prisma.empty}
+    ORDER BY "updatedAt", id LIMIT ${limit}
+  `, 200)
+  const ok = await dispatchDocuments(tasks, redisUrl, 0)
+  advance(queued, next)
+  recordRecovery("document_pending", {
+    next, visited: tasks.length, deferred: ok ? 0 : tasks.length, seconds: (performance.now() - start) / 1000,
+  })
 }
 
 export function startDocumentWorker(redisUrl: string) {

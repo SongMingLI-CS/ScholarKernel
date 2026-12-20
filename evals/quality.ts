@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { TaskListSchema, isLikelyLocalProjectPath } from "@/lib/agent/planner"
 import { normalizeWorkflowNodes } from "@/lib/agent/workflow-node-guard"
+import { citationBody } from "@/lib/reference-sections"
 import { citationChecks } from "@/lib/tools/citation-verifier"
 
 const targets = { citation: 0.98, planner: 0.99, peerReview: 0.98 }
@@ -80,7 +81,7 @@ export function completeReview(output: string) {
 function citationAudit(sample: Sample) {
   if (sample.outcome !== "ok") return { checked: 0, supported: 0 }
   const { audit } = sample
-  const checked = citationChecks(sample.output, audit?.sources ?? [])
+  const checked = citationChecks(citationBody(sample.output), audit?.sources ?? [])
   const reviews = new Map(audit?.references.map(item => [item.key, item]))
   const complete = audit?.reviewedAll && new Set(audit.sources.map(s => s.source_id)).size === audit.sources.length &&
     checked.size === reviews.size && reviews.size === audit.references.length

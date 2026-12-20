@@ -68,6 +68,27 @@ describe.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!redisUrl)("document 
     return doc
   }
 
+  it("rotates through a delayed front page without dropping ready work behind it", async () => {
+    const { Queue } = await import("bullmq")
+    const queueState = new Queue("scholarkernel-document", { connection: { url: redisUrl } })
+    const prefix = randomUUID()
+    const docs = Array.from({ length: 207 }, (_, i) => ({
+      id: prefix + "-" + String(i).padStart(3, "0"), projectId, userId,
+      title: "rotation", content: "Synthetic", ingestGeneration: 1, updatedAt: new Date(0),
+    }))
+    await prisma.libraryDocument.createMany({ data: docs })
+    try {
+      await queue.reconcileDocuments(redisUrl, userId)
+      expect(await queueState.getJob(docs[199].id + "-g1")).toBeDefined()
+      expect(await queueState.getJob(docs[206].id + "-g1")).toBeUndefined()
+      await queue.reconcileDocuments(redisUrl, userId)
+      expect(await queueState.getJob(docs[206].id + "-g1")).toBeDefined()
+    } finally {
+      await Promise.all(docs.map(doc => queueState.remove(doc.id + "-g1")))
+      await queueState.close()
+    }
+  }, 15_000)
+
   it("keeps restricted project inputs in a matching local vector space despite globally configured providers", async () => {
     const { id } = await create(1)
     await prisma.organization.update({ where: { id: userId }, data: { allowedProviders: ["ollama"] } })

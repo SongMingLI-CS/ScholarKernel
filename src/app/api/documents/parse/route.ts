@@ -1,3 +1,4 @@
+import { PARSE_LIMITS, readBytes } from "@/lib/document/parse-limits"
 import { enforceRateLimit } from "@/lib/rate-limit"
 import { jsonError, jsonOk } from "@/lib/api-utils"
 import { resolveUserIdFromRequest } from "@/lib/auth-user"
@@ -5,7 +6,7 @@ import { parseLayoutAwareDocument } from "@/lib/document/layout-aware-parser"
 
 export const runtime = "nodejs"
 
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+const MAX_UPLOAD_BYTES = PARSE_LIMITS.multipartBytes
 
 export async function POST(req: Request) {
   try {
@@ -23,7 +24,8 @@ export async function POST(req: Request) {
       return jsonError("FileTooLarge", 413)
     }
 
-    const form = await req.formData()
+    const data = await readBytes(req, MAX_UPLOAD_BYTES)
+    const form = await new Response(data, { headers: req.headers }).formData()
     const file = form.get("file")
     if (!(file instanceof Blob)) {
       return jsonError("MissingFile", 400)
@@ -40,7 +42,20 @@ export async function POST(req: Request) {
           : "upload.bin"
 
     const buffer = Buffer.from(await file.arrayBuffer())
+    // Instant uploads default to local server parsing. Explicit opt-in also requires current tenant permission.
+    let localOnly = true
+    let beforeRequest: (() => Promise<void>) | undefined
+    if (process.env.ENABLE_REMOTE_INSTANT_PARSE === "1") {
+      const { withPersonalOrganization } = await import("@/lib/auth/tenant")
+      const { projectProvidersAllowed } = await import("@/lib/retrieval/project-policy")
+      const allowed = () => withPersonalOrganization(userId, tx => projectProvidersAllowed(tx, userId))
+      localOnly = !await allowed()
+      beforeRequest = async () => {
+        if (process.env.ENABLE_REMOTE_INSTANT_PARSE !== "1" || !await allowed()) throw new Error("ProviderPolicyChanged")
+        }
+    }
     const parsed = await parseLayoutAwareDocument({
+      localOnly, beforeRequest, signal: req.signal,
       buffer,
       filename,
       mimeType: file.type || undefined,
@@ -58,7 +73,9 @@ export async function POST(req: Request) {
     })
   } catch (e) {
     // 不把内部异常文本回显给客户端（可能包含绝对路径/解析器细节），详细内容只进日志
-    console.error("[documents/parse]", e)
+    if (e instanceof Error && ["ByteBudgetExceeded", "TextBudgetExceeded", "InvalidChunkCount"].includes(e.message)) return jsonError("ParseBudgetExceeded", 413)
+    if (e instanceof Error && e.message === "ProviderPolicyChanged") return jsonError("ProviderPolicyChanged", 403)
+    console.error("[documents/parse] failed")
     return jsonError("ParseFailed", 500)
   }
 }

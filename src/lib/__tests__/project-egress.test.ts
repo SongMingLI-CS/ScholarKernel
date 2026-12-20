@@ -110,3 +110,34 @@ it.each([0, 1e280, 1e-270])("rejects remote vectors that collapse or overflow in
   mock.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: Array(1536).fill(value) }] }))
   await expect(embedTexts(["sample"])).rejects.toThrow("InvalidEmbeddings")
 })
+
+it("rechecks authorization before resending after a 415 and preserves the policy error", async () => {
+  vi.stubEnv("LAYOUT_PARSER_URL", "https://parser.invalid/doc")
+  const beforeRequest = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("policy changed"))
+  mock.mockResolvedValueOnce(new Response(null, { status: 415 }))
+  await expect(parseLayoutAwareDocument({ buffer: Buffer.from("s"), filename: "a.txt", beforeRequest }))
+    .rejects.toThrow("ProviderPolicyChanged")
+  expect(beforeRequest).toHaveBeenCalledTimes(2)
+  expect(mock).toHaveBeenCalledTimes(1)
+})
+
+it("never sends a document after ownership was lost during an authorization check", async () => {
+  vi.stubEnv("LAYOUT_PARSER_URL", "https://parser.invalid/doc")
+  const lost = new AbortController()
+  const beforeRequest = async () => lost.abort()
+  await expect(parseLayoutAwareDocument({ buffer: Buffer.from("s"), filename: "a.txt", signal: lost.signal, beforeRequest }))
+    .rejects.toMatchObject({ name: "AbortError" })
+  expect(mock).not.toHaveBeenCalled()
+})
+
+it("does not turn policy denial on an enrichment retry into upstream downtime", async () => {
+  vi.stubEnv("REDIS_URL", "")
+  const { searchScholarlySources } = await import("../tools/scholarly-sources")
+  let allows = 4
+  const beforeRequest = vi.fn(async () => {
+    if (--allows < 0) throw new Error("restricted")
+  })
+  await expect(searchScholarlySources("10.1234/test", 2, { beforeRequest })).rejects.toThrow("ProviderPolicyChanged")
+  expect(mock).toHaveBeenCalledTimes(4)
+  expect(beforeRequest).toHaveBeenCalledTimes(8)
+})

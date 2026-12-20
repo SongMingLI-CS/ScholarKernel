@@ -6,6 +6,8 @@ import {
 import { applyColumnReorder, type LayoutTextBlock, type PageGeometry } from "@/lib/document/column-reorder"
 import { normalizeAcademicFormulas } from "@/lib/document/formula-normalizer"
 import { extractDocxFromBuffer } from "@/lib/document/docx-text-extract"
+import { checkExternalRequest, ProjectPolicyChanged, type ExternalRequestGuard } from "./external-request"
+import { PARSE_LIMITS, ensureTextBudget, readBytes, validBox } from "./parse-limits"
 import { extractPdfFromBuffer } from "@/lib/document/pdf-text-extract"
 
 export type LayoutParseFormat = "pdf" | "docx" | "text" | "unknown"
@@ -80,12 +82,14 @@ async function callExternalLayoutParser(
   buffer: Buffer,
   filename: string,
   mimeType: string | undefined,
-  warnings: string[]
+  warnings: string[],
+  guard: ExternalRequestGuard,
 ): Promise<{ text: string; blocks?: LayoutTextBlock[] } | null> {
   const hook = externalParserHook
   const url = safeEnv("LAYOUT_PARSER_URL")
   if (!hook && !url) return null
 
+  await checkExternalRequest(guard)
   const timeoutMs = layoutParserTimeoutMs()
 
   try {
@@ -103,7 +107,8 @@ async function callExternalLayoutParser(
     const headers: Record<string, string> = {}
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`
 
-    const signal = AbortSignal.timeout(timeoutMs)
+    const timeout = AbortSignal.timeout(timeoutMs)
+    const signal = guard.signal ? AbortSignal.any([timeout, guard.signal]) : timeout
 
     const body = new FormData()
     body.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename)
@@ -111,6 +116,7 @@ async function callExternalLayoutParser(
     // 仅明确拒绝 multipart 时才切换格式；未知网络错误可能意味着对方已接收文件。
     if (res.status === 415 && !signal.aborted) {
       await res.body?.cancel()
+      await checkExternalRequest(guard)
       signal.throwIfAborted()
       res = await fetch(url, {
         method: "POST", redirect: "error",
@@ -124,24 +130,23 @@ async function callExternalLayoutParser(
       })
     }
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined)
       warnings.push(`ExternalParserHttp:${res.status}`)
       return null
     }
 
-    const data = (await res.json()) as {
+    const data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await readBytes(res, PARSE_LIMITS.responseBytes))) as {
       text?: string
       markdown?: string
       blocks?: LayoutTextBlock[]
     }
     const text = (data.text ?? data.markdown ?? "").trim()
     if (!text) return null
-    const blocks = Array.isArray(data.blocks) ? data.blocks.filter(b =>
-      b && typeof b.text === "string" && Number.isInteger(b.page) && b.page > 0 &&
-      (Number.isFinite(b.x) && Number.isFinite(b.y) ||
-       (Array.isArray(b.bbox) && b.bbox.length === 4 && b.bbox.every(Number.isFinite)))
-    ).map(b => ({ ...b, x: b.x ?? b.bbox![0], y: b.y ?? b.bbox![1] })) : undefined
+    const blocks = data.blocks
     return { text, blocks }
   } catch (error) {
+    guard.signal?.throwIfAborted()
+    if (error instanceof ProjectPolicyChanged) throw error
     // Provider errors may echo document text, signed URLs or request headers.
     const timeout = error instanceof Error && (error.name === "TimeoutError" || error.message === "ExternalParser:timeout")
     console.warn("[layout-parser] external parser unavailable; using local extraction")
@@ -178,11 +183,13 @@ function finalizeParseResult(input: {
   layoutBlocks?: LayoutTextBlock[]
   pageGeometries?: PageGeometry[]
 }): LayoutParseResult {
+  ensureTextBudget(input.text)
   const chunks = semanticChunkAcademicText({
     text: input.text,
     blocks: input.layoutBlocks,
     pageGeometries: input.pageGeometries,
   })
+  if (chunks.length > PARSE_LIMITS.chunks) throw new Error("InvalidChunkCount")
   return {
     text: input.text,
     format: input.format,
@@ -196,19 +203,54 @@ function finalizeParseResult(input: {
   }
 }
 
+function completeLayout(text: string, blocks: LayoutTextBlock[]) {
+  let total = -1
+  for (const block of blocks) {
+    if (!block || typeof block.text !== "string" || !block.text.trim() ||
+      !Number.isSafeInteger(block.page) || block.page < 1 || block.page > PARSE_LIMITS.coordinatePages ||
+      (block.bbox !== undefined && !validBox(block.bbox)) ||
+      (block.width !== undefined && (!Number.isFinite(block.width) || block.width < 0))) return
+    const point = Number.isFinite(block.x) && Number.isFinite(block.y)
+    if (!point && !(block.x == null && block.y == null && validBox(block.bbox))) return
+    total += block.text.length + 1
+    if (total > PARSE_LIMITS.textChars) return
+  }
+  // Individually valid boxes do not prove the parser returned every paragraph.
+  // Use the text as the authority, including repeated lines, punctuation and formulas.
+  const normalize = (s: string) => s.trim().replace(/\s+/gu, " ")
+  if (normalize(blocks.map(b => b.text).join("\n")) !== normalize(text)) return
+  return blocks.map(b => ({ ...b, x: b.x ?? b.bbox![0], y: b.y ?? 1 - b.bbox![1] }))
+}
+
 export async function parseLayoutAwareDocument(input: {
   buffer: Buffer
   filename: string
   mimeType?: string
   localOnly?: boolean
-}): Promise<LayoutParseResult> {
+} & ExternalRequestGuard): Promise<LayoutParseResult> {
+  input.signal?.throwIfAborted()
   const warnings: string[] = []
   const format = detectFormat(input.filename, input.mimeType)
 
-  const external = input.localOnly ? null : await callExternalLayoutParser(input.buffer, input.filename, input.mimeType, warnings)
-  if (external?.text) {
+  const external = input.localOnly ? null : await callExternalLayoutParser(input.buffer, input.filename, input.mimeType, warnings, input)
+  input.signal?.throwIfAborted()
+  if (external && (typeof external.text !== "string" || !external.text.trim())) {
+    warnings.push("ExternalParserUnavailable")
+  } else if (external?.text && external.text.length > PARSE_LIMITS.textChars) {
+    warnings.push("ExternalParserOverBudget")
+  } else if (external?.text) {
+    const raw = external.blocks
+    // Partial coordinates can silently drop the rest of a paper when the
+    // reordering path rebuilds text from blocks. Fall back as a whole.
+    let usable: LayoutTextBlock[] | undefined
+    if (Array.isArray(raw) && raw.length > PARSE_LIMITS.coordinateBlocks) {
+      warnings.push("CoordinateBudgetExceeded")
+    } else if (Array.isArray(raw) && raw.length) {
+      usable = completeLayout(external.text, raw)
+      if (!usable) warnings.push("CoordinatesUnavailable")
+    }
     // 外部解析器已产出最终阅读顺序：只在有坐标块时按栏重排，禁止纯文本启发式再次改写。
-    const reordered = applyColumnReorder(external.text, external.blocks)
+    const reordered = applyColumnReorder(external.text, usable)
     const normalized = normalizeAcademicFormulas(cleanAcademicNoise(reordered.text))
     return finalizeParseResult({
       text: normalized,
@@ -217,7 +259,7 @@ export async function parseLayoutAwareDocument(input: {
       parser: "external",
       blocks: reordered.blocks,
       warnings,
-      layoutBlocks: external.blocks,
+      layoutBlocks: usable,
     })
   }
 
@@ -228,15 +270,18 @@ export async function parseLayoutAwareDocument(input: {
   if (format === "pdf") {
     const pdf = extractPdfFromBuffer(input.buffer)
     rawText = pdf.text
-    blocks = pdf.blocks
-    pageGeometries = pdf.pageGeometries
+    if (pdf.blocks.length > PARSE_LIMITS.coordinateBlocks || pdf.pageGeometries.length > PARSE_LIMITS.coordinatePages) {
+      warnings.push("CoordinateBudgetExceeded")
+    } else {
+      blocks = pdf.blocks
+      pageGeometries = pdf.pageGeometries
+    }
     if (!rawText.trim()) warnings.push("PdfExtractEmpty")
   } else if (format === "docx") {
     try {
       rawText = extractDocxFromBuffer(input.buffer)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      warnings.push(`DocxExtractFailed:${msg}`)
+    } catch {
+      warnings.push("DocxExtractFailed")
       rawText = ""
     }
   } else if (format === "text") {
@@ -246,6 +291,7 @@ export async function parseLayoutAwareDocument(input: {
     warnings.push("UnknownFormatFallbackUtf8")
   }
 
+  ensureTextBudget(rawText)
   const reordered = applyColumnReorder(
     rawText,
     blocks.length ? blocks : undefined,

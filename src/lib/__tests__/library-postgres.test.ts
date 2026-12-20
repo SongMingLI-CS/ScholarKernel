@@ -1,3 +1,4 @@
+import { afterLockWait } from "./blocked-lock"
 import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
 // Keep consumers of the same disposable BullMQ queue in one Vitest process.
@@ -40,3 +41,35 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && process.env.SCHOLAR_TEST_RED
       vi.unstubAllEnvs()
     }
   }, 35_000)
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1").each(["renew", "checkpoint", "failure"] as const)(
+  "cannot apply a document %s when the lease expires in the lock queue", async operation => {
+    const { prisma } = await import("@/lib/prisma")
+    const { renewDocument, checkpointBatch, failDocument } = await import("@/lib/document/ingest-store")
+    const userId = randomUUID()
+    await prisma.user.create({ data: { id: userId } })
+    const project = await prisma.project.create({ data: { userId, name: "Lock delay" } })
+    try {
+      const deadline = new Date(Date.now() + 1800)
+      const task = await prisma.libraryDocument.create({ data: {
+        userId, projectId: project.id, organizationId: userId, title: "fixture", status: "processing",
+        content: "short", ingestLeaseUntil: deadline,
+      } })
+      const result = await afterLockWait(prisma, "LibraryDocument", task.id, deadline, async () => {
+        if (operation === "renew") return renewDocument(task)
+        if (operation === "checkpoint") return checkpointBatch(task, "fixture", ["hash"], [Array(1536).fill(1)])
+        return failDocument(task, "index_failed")
+      })
+      expect(result).toBe(operation === "failure" ? "stale" : false)
+      expect(await prisma.libraryDocument.findUnique({ where: { id: task.id } })).toMatchObject({
+        ingestGeneration: 0, ingestFailures: 0, ingestLeaseUntil: deadline, status: "processing",
+      })
+      expect(await prisma.documentIngestCheckpoint.count({ where: { documentId: task.id } })).toBe(0)
+      expect(await failDocument(task, "lease_expired")).toMatchObject({ retry: { ingestGeneration: 1 } })
+    } finally {
+      await prisma.project.delete({ where: { id: project.id } })
+      await prisma.user.delete({ where: { id: userId } })
+      await prisma.$disconnect()
+    }
+  }, 12_000,
+)

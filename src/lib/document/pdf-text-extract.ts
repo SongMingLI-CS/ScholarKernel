@@ -1,3 +1,4 @@
+import { PARSE_LIMITS } from "./parse-limits"
 import { inflateRawSync, inflateSync } from "node:zlib"
 
 import type { LayoutTextBlock, PageGeometry } from "@/lib/document/column-reorder"
@@ -28,12 +29,14 @@ const TJ_WORD_GAP_THRESHOLD = -100
  * 先试 zlib（带 2 字节头，绝大多数），失败再试裸 deflate。解不开返回 `null`：
  * 宁可丢掉这一条流，也不要把压缩字节当正文喂给下游。
  */
-export function inflatePdfStream(rawLatin1: string): string | null {
+export function inflatePdfStream(rawLatin1: string, remaining: number = PARSE_LIMITS.pdfStreamBytes): string | null {
+  if (!Number.isSafeInteger(remaining) || remaining < 1) throw new Error("PdfStreamBudgetExceeded")
   const bytes = Buffer.from(rawLatin1, "latin1")
   for (const fn of [inflateSync, inflateRawSync]) {
     try {
-      return fn(bytes).toString("latin1")
-    } catch {
+      return fn(bytes, { maxOutputLength: remaining }).toString("latin1")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") throw new Error("PdfStreamBudgetExceeded")
       // 换下一种包装格式
     }
   }
@@ -296,10 +299,14 @@ export function extractPdfLayoutBlocks(buffer: Buffer): PdfExtractResult {
 
   const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g
   let sequentialPage = 0
+  let remaining: number = PARSE_LIMITS.pdfStreamBytes
+  let chars = 0
 
   const flushText = (text: string, x: number, y: number, page: number) => {
     const t = text.replace(/\s+/g, " ").trim()
     if (t.length < 2) return
+    chars += t.length + (blocks.length ? 1 : 0)
+    if (chars > PARSE_LIMITS.textChars) throw new Error("TextBudgetExceeded")
     blocks.push({ text: t, x, y, page })
   }
 
@@ -322,10 +329,13 @@ export function extractPdfLayoutBlocks(buffer: Buffer): PdfExtractResult {
     const ownerDict = owner ? owner.body.slice(0, Math.max(0, streamStart - owner.start)) : ""
     let stream = rawStream
     if (FLATE_FILTER_RE.test(ownerDict)) {
-      const inflated = inflatePdfStream(rawStream)
+      if (/\/Subtype\s*\/Image\b/.test(ownerDict)) continue
+      const inflated = inflatePdfStream(rawStream, remaining)
       if (inflated === null) continue
       stream = inflated
     }
+    remaining -= stream.length
+    if (remaining < 0) throw new Error("PdfStreamBudgetExceeded")
     let x = 0
     let y = 0
     let leading = 0

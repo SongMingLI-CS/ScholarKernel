@@ -104,3 +104,32 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations: { summary: "More than five percent of observed settlements failed or expired" }
+
+  - interval: 30s
+    input_series:
+      - series: 'sk_worker_last_heartbeat_timestamp_seconds{instance="live"}'
+        values: '0+30x20'
+      - series: 'sk_worker_last_heartbeat_timestamp_seconds{instance="offline"}'
+        values: '0+0x20'
+      - series: 'sk_queue_oldest_seconds{queue="expired_settlement",instance="live"}'
+        values: '350+30x20'
+      - series: 'sk_recovery_abandoned_jobs{instance="live"}'
+        values: '2+0x20'
+      - series: 'sk_recovery_rows_total{kind="abandoned",result="deferred",instance="live"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ScholarQueueOverdue
+        exp_alerts:
+          - exp_labels: { queue: expired_settlement, severity: page }
+            exp_annotations: { summary: "Eligible work is waiting more than five minutes" }
+      - eval_time: 6m
+        alertname: ScholarAbandonedLeases
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Unclaimed expired leases persist on a live worker" }
+      - eval_time: 6m
+        alertname: ScholarRecoveryDeferred
+        exp_alerts:
+          - exp_labels: { kind: abandoned, severity: warning }
+            exp_annotations: { summary: "Repeated job recovery failures require reconciliation" }

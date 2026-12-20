@@ -26,18 +26,81 @@
   "citations": [
     {
       "text": "Transformer 的注意力机制 [1] 与 BERT pre-training [2] 使用不同目标。",
-      "unsupported": []
+      "unsupported": [],
+      "bodyChecked": 2,
+      "appendixChecked": 0,
+      "unmatched": []
     },
     {
       "text": "An unverified claim [3]; unsupported DOI 10.5555/fictional.",
       "unsupported": [
         "[3]",
         "10.5555/fictional"
+      ],
+      "bodyChecked": 2,
+      "appendixChecked": 0,
+      "unmatched": [
+        "[3]",
+        "10.5555/fictional"
       ]
     },
     {
       "text": "引用区间 [1–2]。",
+      "unsupported": [],
+      "bodyChecked": 2,
+      "appendixChecked": 0,
+      "unmatched": []
+    },
+    {
+      "text": "正文没有引用。\n## 参考文献\n- [1] Attention Is All You Need",
+      "bodyChecked": 0,
+      "appendixChecked": 1,
+      "unmatched": [],
       "unsupported": []
+    },
+    {
+      "text": "No reference in the body.\nReferences:\n[2] BERT",
+      "bodyChecked": 0,
+      "appendixChecked": 1,
+      "unmatched": [],
+      "unsupported": []
+    },
+    {
+      "text": "A claim [1].\n## References\n[1] A\n[3] B",
+      "bodyChecked": 1,
+      "appendixChecked": 2,
+      "unmatched": [],
+      "unsupported": [
+        "[1]",
+        "[3]"
+      ]
+    },
+    {
+      "text": "没有引用，只给出示意代码。\n```txt\n[2]\n```",
+      "bodyChecked": 0,
+      "appendixChecked": 0,
+      "unmatched": [],
+      "unsupported": []
+    },
+    {
+      "text": "编号 [1](https://arxiv.org/abs/1810.04805) 给错了地址。",
+      "unsupported": [
+        "[1]"
+      ],
+      "bodyChecked": 1,
+      "appendixChecked": 0,
+      "unmatched": [
+        "[1]"
+      ]
+    },
+    {
+      "text": "正文 [2]。\n## 参考文献\n[1] BERT",
+      "unsupported": [
+        "[1]"
+      ],
+      "bodyChecked": 1,
+      "appendixChecked": 1,
+      "unmatched": []
     }
   ],
   "plans": [

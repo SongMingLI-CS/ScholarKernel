@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { isIP } from "node:net"
 import Redis from "ioredis"
 
-const defaults = { proxy: 60, agent: 180, parse: 15, checkout: 10, register: 5, login: 10 }
+const defaults = { proxy: 60, agent: 180, library: 60, parse: 15, checkout: 10, register: 5, login: 10 }
 type Scope = keyof typeof defaults
 type Identity = { userId?: string | null; email?: string | null; orgId?: string | null }
 const WINDOW_MS = 60_000

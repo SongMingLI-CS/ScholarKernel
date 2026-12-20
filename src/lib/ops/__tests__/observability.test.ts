@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { checkIntegrations } from "../../integration-preflight"
 import { startTelemetry, closeTelemetry } from "../../telemetry.node"
 import { traced } from "../../trace"
-import { recordHeartbeat, recordSettlement } from "../observability"
+import { recordHeartbeat, recordSettlement, recordRecovery, recordRecoveryBacklog } from "../observability"
 
 afterEach(async () => {
   await closeTelemetry()
@@ -91,6 +91,9 @@ it.each([true, false])("exports bounded metrics and only opted-in, sanitized spa
     metrics.getMeter("other-library").createCounter("private_count").add(1, { url: "private-label" })
     recordSettlement("failed")
     recordHeartbeat({ agentSeconds: 321, documentSeconds: 7 })
+    recordRecoveryBacklog(123, 9)
+    recordRecovery("expired", { visited: 105, deferred: 5, seconds: 1.25 })
+    recordRecovery("pending", { visited: 100, deferred: 100, seconds: 2, next: { id: "private-job-id" } })
     await closeTelemetry()
     expect(Object.keys(wire).sort()).toEqual(tracing ? ["/v1/metrics", "/v1/traces"] : ["/v1/metrics"])
     expect(JSON.stringify(wire)).not.toMatch(/private-|private_count|process\.command|host\.name/)
@@ -118,7 +121,11 @@ it.each([true, false])("exports bounded metrics and only opted-in, sanitized spa
       expect.objectContaining({ operation: "retrieval.search", provider: "other", count: 50 }),
     ]))
     expect(points[0].explicitBounds).toContain(1)
-    expect(metric("sk_queue_oldest_seconds").gauge!.dataPoints.map(d => d.asDouble).sort()).toEqual([321, 7])
+    expect(metric("sk_queue_oldest_seconds").gauge!.dataPoints.map(d => d.asDouble).sort()).toEqual([123, 321, 7])
+    expect(metric("sk_recovery_abandoned_jobs").gauge!.dataPoints[0].asDouble).toBe(9)
+    expect(metric("sk_recovery_wraps").sum!.dataPoints.map(d => d.asDouble)).toEqual([1])
+    expect(metric("sk_recovery_rows").sum!.dataPoints.map(d => d.asDouble).sort((a, b) => a - b)).toEqual([0, 5, 100, 100])
+    expect(metric("sk_recovery_scan_seconds").histogram!.dataPoints).toHaveLength(2)
     expect(metric("sk_worker_last_heartbeat_timestamp_seconds").gauge!.dataPoints[0].asDouble).toBeGreaterThan(0)
     expect(metric("sk_agent_settlements").sum!.dataPoints[0].asDouble).toBe(1)
     if (tracing) {

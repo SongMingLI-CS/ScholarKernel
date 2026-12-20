@@ -1,4 +1,4 @@
-import { recordHeartbeat } from "@/lib/ops/observability"
+import { recordHeartbeat, recordRecoveryBacklog } from "@/lib/ops/observability"
 import type { Worker } from "bullmq"
 import type { PrismaClient } from "../../generated/prisma/client"
 import { assertRuntimeRole } from "@/lib/ops/runtime-role"
@@ -10,9 +10,15 @@ type Database = Pick<PrismaClient, "$queryRaw">
 /** Inspect only durable dispatchable work, not completed rows, human approvals,
  * in-flight leases or document uploads deliberately waiting for retry backoff. */
 export async function queueAges(db: Database) {
-  const [sample] = await db.$queryRaw<QueueAges[]>`
+  const [sample] = await db.$queryRaw<(QueueAges & { expired: number; abandoned: number })[]>`
     WITH clock AS (SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AS now)
     SELECT
+      GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now - (
+        SELECT MIN("executionDeadline") FROM public.sk_agent_queue
+        WHERE status IN ('pending','running','waiting_approval') AND "executionDeadline" <= now
+      )))))::int AS expired,
+      (SELECT COUNT(*) FROM public.sk_agent_queue WHERE status = 'running'
+        AND "executionDeadline" > now AND "workerLeaseUntil" <= now)::int AS abandoned,
       GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now - (
         SELECT MIN("updatedAt") FROM public.sk_agent_queue
         WHERE status = 'pending' AND "executionDeadline" > now
@@ -23,7 +29,8 @@ export async function queueAges(db: Database) {
       )))))::int AS "documentSeconds"
     FROM clock`
   if (!sample) throw new Error("MissingQueueAges")
-  return sample
+  recordRecoveryBacklog(sample.expired, sample.abandoned)
+  return { agentSeconds: sample.agentSeconds, documentSeconds: sample.documentSeconds }
 }
 
 export function startWorkerHeartbeat(url: string, db: Database, agents: Consumer, documents: Consumer) {

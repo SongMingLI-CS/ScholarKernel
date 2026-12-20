@@ -34,11 +34,17 @@ function getQueue() {
 }
 
 // Never put prompts, user credentials, provider payloads or payment metadata in the queue.
-export async function dispatchAgentJob({ id, executionAttempt, eventSequence, workerGeneration = 0 }: JobDispatch, task: AgentTask) {
+// After-response hooks return void. The reconciler also needs to distinguish
+// an acknowledged enqueue from a deferred delivery.
+export async function dispatchAgentJob(payload: JobDispatch, task: AgentTask) {
+  await tryDispatchAgentJob(payload, task)
+}
+
+export async function tryDispatchAgentJob({ id, executionAttempt, eventSequence, workerGeneration = 0 }: JobDispatch, task: AgentTask) {
   if (inlineAgentEnabled()) {
     const { executeAgentJob } = await import("@/lib/agent-job-runner")
     await executeAgentJob(id, executionAttempt, eventSequence, workerGeneration)
-    return
+    return true
   }
   const started = performance.now()
   const carrier: Record<string, string> = {}
@@ -52,10 +58,12 @@ export async function dispatchAgentJob({ id, executionAttempt, eventSequence, wo
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("QueueTimeout")), 3000) }),
     ])
     recordOperation("agent.dispatch", started, "ok")
+    return true
   } catch {
     // The PostgreSQL pending row remains the source of truth. Every worker reconciles missed deliveries.
     recordOperation("agent.dispatch", started, "deferred")
     console.warn("[agent queue] dispatch deferred to reconciliation")
+    return false
   } finally {
     clearTimeout(timer)
   }

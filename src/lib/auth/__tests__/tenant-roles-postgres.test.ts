@@ -188,7 +188,7 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
       expect(await worker.documentIngestCheckpoint.count()).toBe(0)
       expect(await publishDocument(task, "mock", [hash], {
         title: "Paper", content: "Passage", sections: [], formulas: [],
-        chunks: [{ text: "Passage", page: 1, sectionTitle: "Abstract" }],
+        chunks: [{ text: "Passage", pageBasis: "estimated", page: 1, sectionTitle: "Abstract" }],
       })).toBe(true)
       expect(await work(a, a, "read", tx => tx.documentIngestCheckpoint.count())).toBe(0)
     })
@@ -196,6 +196,125 @@ describe.runIf(process.env.SCHOLAR_TEST_RLS === "1")("restricted PostgreSQL runt
     expect(await withOrganization(b, b, "read", tx => tx.documentChunk.count())).toBe(0)
     expect(await worker.documentChunk.count()).toBe(0)
     await withOrganization(a, a, "write", tx => tx.project.delete({ where: { id: doc.projectId } }))
+  })
+
+  it("recovers incomplete uploads by id, deduplicates confirmation and bibliography, and isolates status pages", async () => {
+    actor.id = a
+    const { withOrganization: scope } = await import("../rbac")
+    const { GET: list } = await import("@/app/api/documents/route")
+    const { POST: upload } = await import("@/app/api/documents/upload-url/route")
+    const { POST: ingest } = await import("@/app/api/documents/ingest/route")
+    const store = await import("@/lib/storage/object-store")
+    const queue = await import("@/lib/document/worker")
+    const signUpload = vi.fn().mockResolvedValue("https://fixture.invalid/upload")
+    const matches = vi.fn().mockRejectedValueOnce(new Error("not stored yet")).mockResolvedValue(true)
+    const storage = vi.spyOn(store, "objectStore").mockReturnValue({ signUpload, matches, read: vi.fn(), delete: vi.fn() })
+    const dispatch = vi.spyOn(queue, "enqueueDocuments").mockResolvedValue(undefined)
+    const rate = await import("@/lib/rate-limit")
+    const limit = vi.spyOn(rate, "enforceRateLimit").mockResolvedValue(null)
+    const project = await scope(a, a, "write", tx => tx.project.create({ data: { userId: a, name: "Interruption" } }))
+    const projectId = project.id
+    const request = (data: unknown) => new Request("https://app.test", { method: "POST", body: JSON.stringify(data) })
+    const page = (query = "") => list(new Request(`https://app.test/api/documents?projectId=${projectId}${query}`))
+    const file = { projectId, filename: "fixture.txt", mimeType: "text/plain", size: 8 }
+    const prior = { redis: process.env.REDIS_URL, hosting: process.env.PROJECT_FILE_HOSTING }
+    try {
+      vi.stubEnv("REDIS_URL", "redis://127.0.0.1:1")
+      vi.stubEnv("PROJECT_FILE_HOSTING", "0")
+      expect((await upload(request(file))).status).toBe(403)
+      expect(signUpload).not.toHaveBeenCalled()
+      vi.stubEnv("PROJECT_FILE_HOSTING", "1")
+      const signed = await upload(request(file))
+      expect(signed.status).toBe(200)
+      const { id } = await signed.json()
+      const pending = await page()
+      expect(pending.headers.get("cache-control")).toContain("no-store")
+      const info = await pending.json()
+      expect(info).toMatchObject({ counts: { uploading: 1 }, items: [{ id, generation: 0, canConfirm: true }] })
+      expect(JSON.stringify(info)).not.toMatch(/objectKey|manuscripts|fixture.invalid|uploadUrl|embedding|sourceKey|mimeType/)
+      const confirm = (generation = 0) => ingest(request({ id, generation }))
+      expect((await confirm()).status).toBe(409)
+      expect(dispatch).not.toHaveBeenCalled()
+      expect((await Promise.all([confirm(), confirm()])).every(r => r.ok)).toBe(true)
+      expect((await confirm()).status).toBe(202)
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch.mock.calls[0][0]).toEqual([{ id, userId: a, ingestGeneration: 0 }])
+      const reset = (ingestError: string, ingestGeneration: number) => scope(a, a, "write", tx =>
+        tx.libraryDocument.update({ where: { id }, data: { status: "failed", ingestError, ingestGeneration } }))
+      await reset("embedding_failed", 3)
+      expect((await confirm()).status).toBe(409)
+      const attempts = await Promise.all([confirm(3), confirm(3)])
+      expect(attempts.some(r => r.ok)).toBe(true)
+      expect(dispatch).toHaveBeenCalledTimes(2)
+      expect(dispatch.mock.calls[1][0][0].ingestGeneration).toBe(4)
+      await reset("invalid_source", 5)
+      expect((await confirm(5)).status).toBe(422)
+      expect((await (await page("&status=failed")).json()).items).toMatchObject([{ id, canRetry: false }])
+      const batch = () => ingest(request({ projectId, bibliography: "10.1234/fixture 10.1234/FIXTURE 10.1234/other" }))
+      expect(await (await batch()).json()).toMatchObject({ distinctValid: 2, inserted: 2, alreadyPresent: 0 })
+      expect(await (await batch()).json()).toMatchObject({ distinctValid: 2, inserted: 0, alreadyPresent: 2 })
+      expect(dispatch).toHaveBeenCalledTimes(3)
+      const first = await (await page("&limit=1")).json()
+      expect(first.counts).toEqual({ queued: 2, failed: 1 })
+      const second = await (await page("&limit=2&cursor=" + first.nextCursor)).json()
+      expect(second.nextCursor).toBeNull()
+      expect(new Set([...first.items, ...second.items].map(row => row.id)).size).toBe(3)
+      actor.id = b
+      expect((await page()).status).toBe(404)
+      expect((await confirm(5)).status).toBe(404)
+      expect((await batch()).status).toBe(404)
+    } finally {
+      actor.id = a
+      storage.mockRestore()
+      dispatch.mockRestore()
+      limit.mockRestore()
+      vi.stubEnv("REDIS_URL", prior.redis)
+      vi.stubEnv("PROJECT_FILE_HOSTING", prior.hosting)
+      await scope(a, a, "write", tx => tx.project.delete({ where: { id: projectId } }))
+    }
+  })
+
+  it("checks the organization again after external embedding, discards its late batch and reclaims locally", async () => {
+    actor.id = a
+    const { withOrganization: scope } = await import("../rbac")
+    const setPolicy = (allowedProviders: string[]) => scope(a, a, "manage", tx =>
+      tx.organization.update({ where: { id: a }, data: { allowedProviders } }))
+    const doc = await scope(a, a, "write", async tx => {
+      const project = await tx.project.create({ data: { userId: a, name: "Policy change" } })
+      return tx.libraryDocument.create({ data: {
+        projectId: project.id, userId: a, title: "Work", sourceKey: randomUUID(), content: "First batch",
+      } })
+    })
+    const url = process.env.EMBEDDING_API_URL
+    const remote = vi.fn(async () => {
+      await setPolicy(["ollama"])
+      return Response.json({ data: [{ index: 0, embedding: Array(1536).fill(1) }] })
+    })
+    try {
+      vi.stubEnv("EMBEDDING_API_URL", "https://offline.invalid/vector")
+      vi.stubGlobal("fetch", remote)
+      await runAsWorker(async () => {
+        const { withOrganization: work } = await import("../rbac")
+        const { ingestDocument } = await import("@/lib/document/ingest")
+        const { embeddingVersion } = await import("@/lib/retrieval/embedding-version")
+        const task = { id: doc.id, userId: a, ingestGeneration: 0 }
+        expect(await ingestDocument(task)).toMatchObject({ retry: { ingestGeneration: 1 } })
+        const intermediate = await scope(a, a, "read", tx => tx.libraryDocument.findUniqueOrThrow({ where: { id: doc.id } }))
+        expect(intermediate).toMatchObject({ ingestError: "policy_changed", status: "queued" })
+        expect(await scope(a, a, "read", tx => tx.documentChunk.count({ where: { documentId: doc.id } }))).toBe(0)
+        expect(await work(a, a, "read", tx => tx.documentIngestCheckpoint.count({ where: { documentId: doc.id } }))).toBe(0)
+        await scope(a, a, "write", tx => tx.libraryDocument.update({ where: { id: doc.id }, data: { ingestRetryAt: null } }))
+        expect(await ingestDocument({ ...task, ingestGeneration: 1 })).toBe("ready")
+        const current = await scope(a, a, "read", tx => tx.libraryDocument.findUniqueOrThrow({ where: { id: doc.id }, include: { chunks: true } }))
+        expect(current).toMatchObject({ embeddingVersion: embeddingVersion(true), chunks: [{ page: null, pageBasis: "unknown" }] })
+        expect(remote).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      vi.unstubAllGlobals()
+      vi.stubEnv("EMBEDDING_API_URL", url)
+      await setPolicy([])
+      await scope(a, a, "write", tx => tx.project.delete({ where: { id: doc.projectId } }))
+    }
   })
 
   it("submits and replays as web, discovers and completes as worker with no unscoped job data", async () => {

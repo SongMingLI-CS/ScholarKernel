@@ -24,7 +24,9 @@ function rate<T>(name: string, items: T[], check: (item: T) => boolean) {
 }
 const citations = rate("citations", golden.citations, item => {
   const result = verifyCitations(item.text, golden.papers)
-  return result.checked > 0 && JSON.stringify(result.unsupported) === JSON.stringify(item.unsupported)
+  return result.bodyChecked === item.bodyChecked && result.appendixChecked === item.appendixChecked &&
+    JSON.stringify(result.unmatched) === JSON.stringify(item.unmatched) &&
+    JSON.stringify(result.unsupported) === JSON.stringify(item.unsupported)
 })
 const planner = rate("planner", golden.plans, item => parseAndValidateTaskList(item.text)[0]?.type === item.expected)
 const peerReview = rate("peerReview", golden.reviews, item => {

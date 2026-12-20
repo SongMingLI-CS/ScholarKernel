@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto"
 import { Prisma, type LibraryDocument } from "../../../generated/prisma/client"
 import { withOrganization } from "@/lib/auth/rbac"
+import { ProjectPolicyChanged } from "./external-request"
 import { projectProvidersAllowed } from "@/lib/retrieval/project-policy"
 import { searchTerms } from "@/lib/retrieval/lexical-text"
 import type { extractLibraryDocument } from "./library-layout"
 
 export type DocumentTask = { id: string; userId: string; ingestGeneration: number }
-export type IngestFailure = "invalid_source" | "extract_failed" | "embedding_failed" | "index_failed" | "lease_expired"
+export type IngestFailure = "invalid_source" | "extract_failed" | "embedding_failed" | "index_failed" | "lease_expired" | "policy_changed"
 type Extracted = Awaited<ReturnType<typeof extractLibraryDocument>>
 const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`
 const nextLease = Prisma.sql`${now} + INTERVAL '30 seconds'`
@@ -31,12 +32,24 @@ export function claimDocument(task: DocumentTask) {
   })
 }
 
+// A queued statement can outlive its lease while waiting on another
+// transaction. Evaluate expiry after locking, also for heartbeat and failure.
+function lockedDocument(task: DocumentTask, expired = false) {
+  const expiry = expired ? Prisma.sql`"ingestLeaseUntil" <= ${now}` : Prisma.sql`"ingestLeaseUntil" > ${now}`
+  return Prisma.sql`
+    WITH locked AS MATERIALIZED (
+      SELECT id, "ingestLeaseUntil" FROM "LibraryDocument"
+      WHERE ${identity(task)} AND status = 'processing' FOR UPDATE
+    )
+    SELECT id FROM locked WHERE ${expiry}`
+}
+
 export function renewDocument(task: DocumentTask, beforeExternalBatch = false) {
   return withOrganization(task.userId, task.userId, "write", async tx => {
-    if (beforeExternalBatch && !await projectProvidersAllowed(tx, task.userId)) throw new Error("ProviderPolicyChanged")
+    if (beforeExternalBatch && !await projectProvidersAllowed(tx, task.userId)) throw new ProjectPolicyChanged()
     return (await tx.$executeRaw`
       UPDATE "LibraryDocument" SET "ingestLeaseUntil" = ${nextLease}
-      WHERE ${identity(task)} AND status = 'processing' AND "ingestLeaseUntil" > ${now}
+      WHERE id IN (${lockedDocument(task)})
     `) === 1
   })
 }
@@ -54,8 +67,7 @@ export function failDocument(task: DocumentTask, code: IngestFailure) {
           status = CASE WHEN ${terminal} THEN 'failed' ELSE 'queued' END,
           "ingestRetryAt" = CASE WHEN ${terminal} OR ${expired} THEN NULL
             ELSE ${now} + (1 + "ingestFailures") * INTERVAL '1 second' END
-      WHERE ${identity(task)} AND status = 'processing'
-        AND ${expired ? Prisma.sql`"ingestLeaseUntil" <= ${now}` : Prisma.sql`"ingestLeaseUntil" > ${now}`}
+      WHERE id IN (${lockedDocument(task, expired)})
       RETURNING id, "userId", status, "ingestGeneration", "ingestFailures"
     `
     if (!result) return "stale" as const
@@ -68,11 +80,7 @@ export function failDocument(task: DocumentTask, code: IngestFailure) {
 // Acquire only around a checkpoint or the final atomic publication, never
 // around object I/O, parsing or an embedding request.
 async function lockLease(tx: Prisma.TransactionClient, task: DocumentTask) {
-  const [row] = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "LibraryDocument"
-    WHERE ${identity(task)} AND status = 'processing' AND "ingestLeaseUntil" > ${now}
-    FOR UPDATE
-  `
+  const [row] = await tx.$queryRaw<{ id: string }[]>(lockedDocument(task))
   return !!row
 }
 
@@ -89,13 +97,14 @@ export function reusableHashes(task: DocumentTask, version: string, hashes: stri
   })
 }
 
-export function checkpointBatch(task: DocumentTask, version: string, hashes: string[], vectors: number[][]) {
+export function checkpointBatch(task: DocumentTask, version: string, hashes: string[], vectors: number[][], external = false) {
   if (hashes.length !== vectors.length || vectors.some(v => v.length !== 1536 || !v.every(Number.isFinite))) {
     throw new Error("InvalidEmbeddings")
   }
   const rows = hashes.map((hash, i) => ({ hash, vector: vectors[i] }))
   return withOrganization(task.userId, task.userId, "write", async tx => {
     if (!await lockLease(tx, task)) return false
+    if (external && !await projectProvidersAllowed(tx, task.userId)) throw new ProjectPolicyChanged()
     await tx.$executeRaw`
       INSERT INTO "DocumentIngestCheckpoint" ("documentId", "inputHash", "embeddingVersion", embedding)
       SELECT ${task.id}, c.hash, ${version}, c.vector::text::vector
@@ -106,11 +115,12 @@ export function checkpointBatch(task: DocumentTask, version: string, hashes: str
   })
 }
 
-export function publishDocument(task: DocumentTask, version: string, hashes: string[], extracted: Extracted) {
+export function publishDocument(task: DocumentTask, version: string, hashes: string[], extracted: Extracted, external = false) {
   const { chunks, ...metadata } = extracted
   // Only passage metadata crosses this boundary. Vectors stay in PostgreSQL.
   return withOrganization(task.userId, task.userId, "write", async tx => {
     if (!await lockLease(tx, task)) return false
+    if (external && !await projectProvidersAllowed(tx, task.userId)) throw new ProjectPolicyChanged()
     await tx.documentChunk.deleteMany({ where: { documentId: task.id } })
     const titleTerms = searchTerms(metadata.title)
     for (let start = 0; start < chunks.length; start += 200) {
@@ -119,10 +129,10 @@ export function publishDocument(task: DocumentTask, version: string, hashes: str
         terms: [...titleTerms, ...searchTerms(chunk.text)].join(" "),
       }))
       const count = await tx.$executeRaw`
-        INSERT INTO "DocumentChunk" (id, "documentId", ordinal, text, page, bbox, "sectionTitle", embedding, tsv)
-        SELECT c.id, ${task.id}, c.ordinal, c.text, c.page, c.bbox, c."sectionTitle", p.embedding, to_tsvector('simple', c.terms)
+        INSERT INTO "DocumentChunk" (id, "documentId", ordinal, text, page, "pageBasis", bbox, "sectionTitle", embedding, tsv)
+        SELECT c.id, ${task.id}, c.ordinal, c.text, c.page, c."pageBasis", c.bbox, c."sectionTitle", p.embedding, to_tsvector('simple', c.terms)
         FROM jsonb_to_recordset(${JSON.stringify(batch)}::jsonb)
-          AS c(id text, ordinal integer, text text, page integer, bbox jsonb, "sectionTitle" text, hash text, terms text)
+          AS c(id text, ordinal integer, text text, page integer, "pageBasis" text, bbox jsonb, "sectionTitle" text, hash text, terms text)
         JOIN "DocumentIngestCheckpoint" p ON p."documentId" = ${task.id}
           AND p."inputHash" = c.hash AND p."embeddingVersion" = ${version}
       `

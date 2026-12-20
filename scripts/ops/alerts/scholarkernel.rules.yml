@@ -84,3 +84,20 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "More than five percent of observed settlements failed or expired" }
+
+      - alert: ScholarAbandonedLeases
+        expr: |
+          max(
+            sk_recovery_abandoned_jobs
+            and on (instance) (time() - sk_worker_last_heartbeat_timestamp_seconds < 90)
+          ) > 0
+        for: 3m
+        labels: { severity: warning }
+        annotations: { summary: "Unclaimed expired leases persist on a live worker" }
+
+      - alert: ScholarRecoveryDeferred
+        expr: |
+          sum by (kind) (increase(sk_recovery_rows_total{result="deferred"}[5m])) >= 3
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Repeated job recovery failures require reconciliation" }

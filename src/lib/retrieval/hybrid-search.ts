@@ -95,14 +95,16 @@ export async function embedTexts(texts: string[], opts: EmbeddingOptions = {}) {
 }
 
 type Candidate = {
+  embeddingVersion: string | null
   id: string; documentId: string; title: string; text: string; doi: string | null; arxivId: string | null
-  sectionTitle: string | null; page: number | null; bbox: number[] | null; channel: string; rank: number
+  sectionTitle: string | null; page: number | null; pageBasis?: string | null; bbox: number[] | null; channel: string; rank: number
 }
 
 export type LibraryHit = {
+  embeddingVersion?: string | null
   comparison?: Comparison
   source_id: string; title: string; url: string; snippet: string; doi?: string; arxivId?: string
-  sectionTitle: string | null; page: number | null; bbox: number[] | null; documentId: string; chunkId: string
+  sectionTitle: string | null; page: number | null; pageBasis?: string | null; bbox: number[] | null; documentId: string; chunkId: string
 }
 
 /**
@@ -115,7 +117,7 @@ export function projectDistance(vector: number[]) {
   return Prisma.sql`(embedding <=> ${JSON.stringify(vector)}::vector) + 0`
 }
 
-export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean; signal?: AbortSignal; localOnly?: boolean }): Promise<LibraryHit[]> {
+export async function hybridSearch(input: { userId: string; projectId: string; query: string; limit?: number; includeComparison?: boolean; signal?: AbortSignal; localOnly?: boolean; onMode?: (mode: "hybrid" | "fts-only") => void }): Promise<LibraryHit[]> {
   const { userId, projectId, query, signal } = input
   signal?.throwIfAborted()
   const limit = Math.max(1, Math.min(100, input.limit ?? 8))
@@ -159,6 +161,7 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
       span.setAttribute("retrieval.fallback_reason", error.code)
     }
     signal?.throwIfAborted()
+    input.onMode?.(vector ? "hybrid" : "fts-only")
     span.setAttribute("retrieval.mode", vector ? "hybrid" : "fts-only")
     let projectProvider: ProjectReranker = "lexical"
     // Limit before WindowAgg with deterministic ID ties. A missing or old
@@ -175,7 +178,7 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
         signal?.throwIfAborted()
         const candidates = await tx.$queryRaw<Candidate[]>`
           WITH eligible AS NOT MATERIALIZED (
-            SELECT c.id, c."documentId", d.title, d.doi, d."arxivId", c."text", c."sectionTitle", c.page, c.bbox, c.embedding, c.tsv, d."embeddingVersion"
+            SELECT c.id, c."documentId", d.title, d.doi, d."arxivId", c."text", c."sectionTitle", c.page, c."pageBasis", c.bbox, c.embedding, c.tsv, d."embeddingVersion"
             FROM "DocumentChunk" c JOIN "LibraryDocument" d ON d.id = c."documentId"
             WHERE d."projectId" = ${projectId} AND d."userId" = ${userId}
               AND d."organizationId" = ${userId} AND d.status = 'ready'
@@ -183,7 +186,7 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
             SELECT id, (row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC, id))::integer AS rank
             FROM eligible CROSS JOIN to_tsquery('simple', ${terms}) AS q WHERE tsv @@ q ORDER BY rank LIMIT ${recall}
           )
-          SELECT e.id, e."documentId", e.title, e.doi, e."arxivId", e."text", e."sectionTitle", e.page, e.bbox, r.channel, r.rank
+          SELECT e.id, e."documentId", e.title, e.doi, e."arxivId", e."text", e."sectionTitle", e.page, e."pageBasis", e.bbox, e."embeddingVersion", r.channel, r.rank
           FROM (
             SELECT id, 'vector' AS channel, rank FROM semantic
             UNION ALL SELECT id, 'fts', rank FROM lexical
@@ -209,14 +212,15 @@ export async function hybridSearch(input: { userId: string; projectId: string; q
       if (input.includeComparison) {
         const passages = evidence.get(row.documentId) ?? []
         if (passages.length < 8) passages.push({
-          chunkId: id, page: row.page, sectionTitle: row.sectionTitle, text: row.text,
+          chunkId: id, page: row.page, pageBasis: row.pageBasis ?? null, sectionTitle: row.sectionTitle, text: row.text,
         })
         evidence.set(row.documentId, passages)
       }
       if (byPaper.has(row.documentId)) continue
       byPaper.set(row.documentId, {
         title: row.title, snippet: row.text, source_id: String(byPaper.size + 1), chunkId: id,
-        documentId: row.documentId, sectionTitle: row.sectionTitle, page: row.page, bbox: row.bbox,
+        embeddingVersion: row.embeddingVersion ?? null,
+      documentId: row.documentId, sectionTitle: row.sectionTitle, page: row.page, pageBasis: row.pageBasis ?? null, bbox: row.bbox,
         doi: row.doi ?? undefined, arxivId: row.arxivId ?? undefined,
         url: appPath("/api/documents/" + encodeURIComponent(row.documentId) + "/preview?chunkId=" + encodeURIComponent(id)),
       })

@@ -29,7 +29,7 @@ describe("model capture replay", () => {
     })
     expect(mixed).toMatchObject({ passed: 0, citations: { checked: 2, supported: 1, rate: 0.5 } })
     for (const bad of [
-      { output: "No citation." }, { output: "Unknown [2]." }, { output: "Claim [1] 10.5555/unknown." },
+      { output: "No citation.\n## References\n[1] Paper A" }, { output: "No citation." }, { output: "Unknown [2]." }, { output: "Claim [1] 10.5555/unknown." },
       { audit: undefined }, { audit: { ...sample.audit, reviewedAll: false } },
       { audit: { ...sample.audit, references: [{ key: "[1]", locator: "p.2", supported: false }] } },
       { audit: { ...sample.audit, references: [{ key: "[2]", locator: "p.2", supported: true }] } },

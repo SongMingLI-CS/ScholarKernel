@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { semanticChunkAcademicText } from "@/lib/document/academic-semantic-chunker"
+import { formatAcademicChunksForContext, semanticChunkAcademicText } from "@/lib/document/academic-semantic-chunker"
 import type { LayoutTextBlock, PageGeometry } from "@/lib/document/column-reorder"
 
 const THREE_PAGES: PageGeometry[] = [
@@ -37,15 +37,18 @@ describe("semantic chunk page metadata", () => {
     expect(chunks.length).toBe(3)
     const pages = chunks.map((c) => c.metadata.page)
     expect(new Set(pages).size).toBeGreaterThan(1)
+    expect(chunks.every(c => c.metadata.pageBasis === "estimated")).toBe(true)
+    expect(formatAcademicChunksForContext(chunks)).toContain("≈p.1")
     expect(pages[0]).toBe(1)
     expect(pages[2]).toBeGreaterThan(pages[0]!)
   })
 
-  it("keeps page 1 when nothing is known about pagination", () => {
+  it("leaves pagination unknown when no source supplies it", () => {
     const chunks = semanticChunkAcademicText({
       text: "# Abstract\nShort body about RAG.\n# Conclusion\nWe conclude RAG works.",
     })
-    expect(chunks.every((c) => c.metadata.page === 1)).toBe(true)
+    expect(chunks.every((c) => c.metadata.page === undefined && c.metadata.pageBasis === "unknown")).toBe(true)
+    expect(formatAcademicChunksForContext(chunks)).not.toContain("p.1")
   })
 
   it("still prefers the page carried by matching layout blocks", () => {
@@ -56,5 +59,20 @@ describe("semantic chunk page metadata", () => {
     const chunks = semanticChunkAcademicText({ text, blocks, pageGeometries: THREE_PAGES })
     const results = chunks.find((c) => c.metadata.section === "Results")
     expect(results?.metadata.page).toBe(3)
+    expect(results?.metadata.pageBasis).toBe("line_match")
   })
+})
+
+it("does not pin repeated headers to the first page or label an ambiguous match as direct", () => {
+  const title = "Page heading repeated on every sheet"
+  const line = "The benchmark measures agreement on independent observations."
+  const blocks: LayoutTextBlock[] = [
+    { text: title, x: 0, y: 0, page: 1 }, { text: title, x: 0, y: 0, page: 2 },
+    { text: line, x: 0, y: 30, page: 2 },
+  ]
+  const [real] = semanticChunkAcademicText({ text: title + "\n" + line, blocks })
+  expect(real.metadata).toMatchObject({ page: 2, pageBasis: "line_match" })
+  const [unknown] = semanticChunkAcademicText({ text: title, blocks })
+  expect(unknown.metadata.page).toBeUndefined()
+  expect(unknown.metadata.pageBasis).toBe("unknown")
 })

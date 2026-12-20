@@ -32,6 +32,10 @@ function build(provider: MeterProvider) {
     }),
     age: meter.createGauge("sk_queue_oldest_seconds", { unit: "s" }),
     lastBeat: meter.createGauge("sk_worker_last_heartbeat_timestamp_seconds", { unit: "s" }),
+    scan: meter.createCounter("sk_recovery_rows"),
+    wraps: meter.createCounter("sk_recovery_wraps"),
+    scanTime: meter.createHistogram("sk_recovery_scan_seconds", { unit: "s" }),
+    abandoned: meter.createGauge("sk_recovery_abandoned_jobs"),
     settled: meter.createCounter("sk_agent_settlements"),
   }
 }
@@ -69,4 +73,23 @@ export function recordHeartbeat(ages: QueueAges) {
 
 export function recordSettlement(result: "completed" | "failed" | "cancelled" | "expired") {
   if (["completed", "failed", "cancelled", "expired"].includes(result)) record(m => m.settled.add(1, { result }))
+}
+
+export function recordRecovery(kind: "expired" | "abandoned" | "pending" | "document_expired" | "document_pending", result: {
+  next?: unknown; deferred: number; visited: number; seconds: number
+}) {
+  record(m => {
+    m.scan.add(result.visited - result.deferred, { kind, result: "processed" })
+    m.scan.add(result.deferred, { kind, result: "deferred" })
+    if (!result.next) m.wraps.add(1, { kind })
+    m.scanTime.record(result.seconds, { kind })
+  })
+}
+
+export function recordRecoveryBacklog(expired: number, abandoned: number) {
+  if (![expired, abandoned].every(n => Number.isSafeInteger(n) && n >= 0)) return
+  record(m => {
+    m.age.record(expired, { queue: "expired_settlement" })
+    m.abandoned.record(abandoned)
+  })
 }

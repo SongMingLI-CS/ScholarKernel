@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { checkExternalRequest, ProjectPolicyChanged, type ExternalRequestGuard } from "@/lib/document/external-request"
 import Redis from "ioredis"
 import { XMLParser } from "fast-xml-parser"
 import { escapeBibTeXField } from "@/lib/bibtex-format"
@@ -85,7 +86,7 @@ function cache() {
 }
 
 const inflight = new Map<Source, number>()
-async function fetchSource(source: Source, query: string, limit: number) {
+async function fetchSource(source: Source, query: string, limit: number, guard: ExternalRequestGuard) {
   return traced("retrieval.search", { provider: source }, async span => {
     const key = "sk:academic:v1:" + source + ":" + createHash("sha256").update(JSON.stringify([query, limit])).digest("hex")
     const client = cache()
@@ -103,9 +104,15 @@ async function fetchSource(source: Source, query: string, limit: number) {
       const { url, headers } = requestFor(source, query, limit)
       for (let attempt = 0; attempt < 3; attempt++) {
         if (attempt) await new Promise(resolve => setTimeout(resolve, 250 * 2 ** (attempt - 1)))
-        const response = await fetch(url, { headers, signal: AbortSignal.timeout(4500), redirect: "error" }).catch(() => null)
-        if (!response || response.status === 429 || response.status >= 500) continue
-        if (!response.ok) break
+        await checkExternalRequest(guard)
+        const timeout = AbortSignal.timeout(4500)
+        const signal = guard.signal ? AbortSignal.any([timeout, guard.signal]) : timeout
+        const response = await fetch(url, { headers, signal, redirect: "error" }).catch(() => null)
+        if (!response?.ok) {
+          await response?.body?.cancel().catch(() => undefined)
+          if (!response || response.status === 429 || response.status >= 500) continue
+          break
+        }
         const raw = source === "arxiv"
           ? new XMLParser({ removeNSPrefix: true, processEntities: false }).parse(await response.text())
           : await response.json()
@@ -123,8 +130,10 @@ async function fetchSource(source: Source, query: string, limit: number) {
   })
 }
 
-export async function searchScholarlySources(query: string, limit: number): Promise<AcademicSearchHit[]> {
-  const settled = await Promise.allSettled(providers.map(source => fetchSource(source, query.slice(0, 512), limit)))
+export async function searchScholarlySources(query: string, limit: number, guard: ExternalRequestGuard = {}): Promise<AcademicSearchHit[]> {
+  const settled = await Promise.allSettled(providers.map(source => fetchSource(source, query.slice(0, 512), limit, guard)))
+  guard.signal?.throwIfAborted()
+  if (settled.some(r => r.status === "rejected" && r.reason instanceof ProjectPolicyChanged)) throw new ProjectPolicyChanged()
   const batches = settled.flatMap((entry, i) => {
     if (entry.status === "fulfilled") return [entry.value]
     console.warn("[search] unavailable", providers[i])

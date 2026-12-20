@@ -7,7 +7,7 @@ export const comparisonLabels: Record<Field, string> = {
 }
 
 export type ComparisonPassage = {
-  text: string; chunkId: string; page: number | null; sectionTitle: string | null
+  text: string; chunkId: string; page: number | null; pageBasis?: string | null; sectionTitle: string | null
 }
 export type ComparisonQuote = ComparisonPassage & { start: number; end: number }
 export type Comparison = Partial<Record<Field, ComparisonQuote>>
@@ -65,11 +65,14 @@ export function extractComparison(passages: ComparisonPassage[]): Comparison {
   return fields
 }
 
-export function quoteLocation(quote: Pick<ComparisonQuote, "page" | "sectionTitle">) {
-  return [quote.sectionTitle, quote.page != null ? "第 " + quote.page + " 页" : ""].filter(Boolean).join(" · ")
+export function quoteLocation(quote: Pick<ComparisonQuote, "page" | "pageBasis" | "sectionTitle">) {
+  const known = quote.pageBasis === "pdfjs" || quote.pageBasis === "external"
+  const label = quote.page && Number.isSafeInteger(quote.page) && quote.page > 0 && (known || quote.pageBasis === "estimated" || quote.pageBasis === "line_match")
+    ? (known ? "第 " : "约第 ") + quote.page + " 页" : ""
+  return [quote.sectionTitle, label].filter(Boolean).join(" · ")
 }
 
-type Evidence = Pick<LibraryHit, "title" | "source_id" | "snippet" | "page" | "sectionTitle" | "comparison">
+type Evidence = Pick<LibraryHit, "title" | "source_id" | "snippet" | "page" | "pageBasis" | "sectionTitle" | "comparison">
 function cell(text: string) {
   return text.replace(/\s+/g, " ").trim().replaceAll("&", "&amp;")
     .replace(/[\\|\[\]*_\x60]/g, "\\$&").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -83,7 +86,7 @@ export function comparisonTable(hits: Evidence[]) {
     row(header), row(header.map(() => "---")),
     ...hits.map(hit => {
       const fields = hit.comparison ?? extractComparison([{
-        text: hit.snippet, chunkId: "", page: hit.page, sectionTitle: hit.sectionTitle,
+        text: hit.snippet, chunkId: "", page: hit.page, pageBasis: hit.pageBasis, sectionTitle: hit.sectionTitle,
       }])
       const values = comparisonFields.map(key => {
         const quote = fields[key]

@@ -13,14 +13,15 @@ export async function POST(req: Request) {
   const body = await parseJsonBody<{ filename: string; mimeType: string; size: number; projectId: string }>(req)
   if (typeof body?.filename !== "string" || typeof body.projectId !== "string" ||
       !validateUpload(body.filename, body.mimeType, body.size)) return jsonError("Invalid upload", 400)
+  if (process.env.PROJECT_FILE_HOSTING === "0") return jsonError("File hosting disabled", 403)
   const { projectId, filename: title, mimeType, size } = body
   const id = randomUUID()
   const objectKey = "manuscripts/" + id
   try {
     const uploadUrl = await objectStore().signUpload(objectKey, mimeType, size)
     const document = await withOrganization(userId, userId, "write", async tx => {
-      if (!await tx.project.findFirst({ where: { id: projectId, userId } })) return null
-      return tx.libraryDocument.create({ data: { id, projectId, userId, title, mimeType, size, objectKey, status: "uploading" } })
+      if (!await tx.project.findFirst({ where: { id: projectId, userId, organizationId: userId } })) return null
+      return tx.libraryDocument.create({ data: { id, projectId, userId, organizationId: userId, title, mimeType, size, objectKey, status: "uploading" } })
     })
     if (!document) return jsonError("Project not found", 404)
     return jsonOk({ id, uploadUrl, expiresIn: 300, headers: { "Content-Type": mimeType, "If-None-Match": "*" } },

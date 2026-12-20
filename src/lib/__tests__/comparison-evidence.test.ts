@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { comparisonTable, extractComparison, type ComparisonPassage } from "../retrieval/comparison"
 
 const passage = (text: string, page = 2): ComparisonPassage => ({
-  text, page, sectionTitle: null, chunkId: "chunk-" + page,
+  text, page, pageBasis: "pdfjs", sectionTitle: null, chunkId: "chunk-" + page,
 })
 
 describe("evidence-backed method comparison", () => {

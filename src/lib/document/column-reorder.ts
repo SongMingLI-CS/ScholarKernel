@@ -176,7 +176,9 @@ export type ColumnReorderOptions = {
 function passthroughPlainText(raw: string): ColumnReorderResult {
   const text = raw.trim()
   if (!text) return { text: "", layout: "unknown", blocks: 0 }
-  return { text, layout: "unknown", blocks: text.split(/\r?\n/).filter(Boolean).length }
+  let blocks = 0
+  for (const _line of text.matchAll(/[^\r\n]+/g)) blocks++
+  return { text, layout: "unknown", blocks }
 }
 
 export function applyColumnReorder(
