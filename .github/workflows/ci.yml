@@ -99,6 +99,7 @@ jobs:
           SCHOLAR_TEST_AGENT_REDIS_URL: redis://127.0.0.1:6379/3
 
       - name: Verify tenant isolation with unprivileged runtime roles
+        id: runtime_roles
         env:
           SCHOLAR_TEST_RLS: "1"
         run: |
@@ -107,6 +108,7 @@ jobs:
           worker_pw=$(openssl rand -hex 20)
           echo "::add-mask::$web_pw"
           echo "::add-mask::$worker_pw"
+          echo "web_pw=$web_pw" >> "$GITHUB_OUTPUT"
           psql -X -v ON_ERROR_STOP=1 "$DIRECT_URL" <<SQL
           CREATE ROLE sk_web LOGIN PASSWORD '$web_pw';
           CREATE ROLE sk_worker LOGIN PASSWORD '$worker_pw';
@@ -136,8 +138,33 @@ jobs:
       - name: Typecheck
         run: node_modules/.bin/tsc --noEmit
 
+      - name: Browser recovery against disposable local services
+        env:
+          SCHOLAR_TEST_JOB_BROWSER: "1"
+        run: |
+          node_modules/.bin/playwright install --with-deps chromium firefox webkit
+          npm run test:e2e -- --config=playwright.recovery.config.ts
+          # A stopped dev server can leave truncated route declarations. Never
+          # reuse its generated tree in another browser lane or production build.
+          mv -- .next/dev "$RUNNER_TEMP/recovery-next-dev"
+          npm run test:e2e -- --config=playwright.compat.config.ts
+          mv -- .next/dev "$RUNNER_TEMP/compat-next-dev"
+
       - name: Production build
         run: npm run build
+
+      - name: Verify saved work across three independent browser sessions
+        env:
+          SCHOLAR_TEST_HOSTED: "1"
+          SCHOLAR_TEST_HANDOFF: "1"
+          DATABASE_URL: postgresql://sk_web:${{ steps.runtime_roles.outputs.web_pw }}@127.0.0.1:5432/testdb
+          DIRECT_URL: ""
+          REDIS_URL: redis://127.0.0.1:6379/14
+        run: |
+          set -euo pipefail
+          cp -R .next/static .next/standalone/.next/
+          if test -d public; then cp -R public .next/standalone/; fi
+          npm run test:e2e -- --config=playwright.handoff.config.ts
 
       - name: Check complete test coverage and emit aggregate evidence
         run: node --import tsx scripts/acceptance/record-ci.ts

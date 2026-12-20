@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { recoveryCount, compatibilityCount } from "./recovery"
 
 const count = z.number().int().nonnegative().safe()
 const positive = count.min(1)
@@ -21,7 +22,8 @@ export type Stage = typeof stages[number]
 const ciSchema = binding.extend({
   schema: z.literal("scholarkernel.ci/v1"), source: z.literal("github-actions"),
   run: z.string().regex(/^[1-9]\d*$/), completedAt: utc,
-  ordinary: positive, restricted: positive, files: positive, academic: positive,
+  ordinary: positive, restricted: positive, files: positive, academic: positive, recovery: z.literal(recoveryCount),
+  compatibility: z.literal(compatibilityCount), handoff: z.literal(1),
   checks: z.object({ lint: pass, types: pass, build: pass, migrations: pass, retrieval: pass }),
 })
 const rehearsalSchema = binding.extend({

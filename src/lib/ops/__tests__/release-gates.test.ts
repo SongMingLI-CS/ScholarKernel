@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { checkRelease, type Plan, type Stage } from "../../../../scripts/acceptance/gates"
+import { recoveryCases, recoveryCount, summarizeRecovery, compatibilityCount, summarizeCompatibility, summarizeHandoff } from "../../../../scripts/acceptance/recovery"
 import { summarizeTests } from "../../../../scripts/acceptance/summarize"
 
 const now = Date.parse("2026-01-02T00:00:00Z")
@@ -32,7 +33,7 @@ function inputs() {
   return {
     "ci.json": {
       schema: "scholarkernel.ci/v1", ...ids, source: "github-actions", run: "123", completedAt: at(190),
-      ordinary: 12, restricted: 4, files: 5, academic: 9,
+      ordinary: 12, restricted: 4, files: 5, academic: 9, recovery: recoveryCount, compatibility: compatibilityCount, handoff: 1,
       checks: { lint: true, types: true, build: true, migrations: true, retrieval: true },
     },
     "rehearsal.json": {
@@ -67,6 +68,10 @@ describe("release evidence cannot silently promote", () => {
   })
   const invalid: [string, (f: ReturnType<typeof inputs>) => void][] = [
     ["non-CI origin", f => f["ci.json"].source = "local"],
+    ["incomplete browser run", f => f["ci.json"].recovery--],
+    ["missing browser engine", f => f["ci.json"].compatibility--],
+    ["missing three-browser handoff", f => Reflect.deleteProperty(f["ci.json"], "handoff")],
+    ["duplicated handoff", f => f["ci.json"].handoff++],
     ["stale CI", f => f["ci.json"].completedAt = at(8 * 1440)],
     ["too old for deployment", f => f["rehearsal.json"].completedAt = at(1441)],
     ["duplicate image", f => f["rehearsal.json"].images.worker = digest("a")],
@@ -112,7 +117,95 @@ it("requires all selected Vitest files and all assertions to pass with no skips"
     testResults: [suite],
   }
   expect(summarizeTests(report, ["a"])).toBe(1)
+  const windows = { ...report, testResults: [{ ...suite, name: "F:/repo/src/a.test.ts" }] }
+  expect(summarizeTests(windows, [String.raw`F:\repo\src\a.test.ts`])).toBe(1)
+  expect(() => summarizeTests(windows, ["D:/repo/src/a.test.ts"])).toThrow()
+  expect(() => summarizeTests(windows, ["F:/repo/src/A.test.ts"])).toThrow()
+  expect(() => summarizeTests(windows, ["F:/repo/src/a.test.ts", String.raw`F:\repo\src\a.test.ts`])).toThrow()
+  expect(() => summarizeTests(report, ["a", "a"])).toThrow()
   expect(() => summarizeTests(report, ["a", "b"])).toThrow()
   expect(() => summarizeTests({ ...report, numPendingTests: 1 }, ["a"])).toThrow()
   expect(() => summarizeTests({ ...report, testResults: [suite, suite] }, ["a"])).toThrow()
+})
+
+function browserReport() {
+  return {
+    stats: { expected: recoveryCount, flaky: 0, skipped: 0, unexpected: 0 }, errors: [],
+    suites: Object.entries(recoveryCases).map(([file, ids]) => ({
+      file, specs: ids.map(id => ({
+        title: `[${id}] fixture`, id: String(id), ok: true, file,
+        tests: [{
+          projectName: "chromium", expectedStatus: "passed", status: "expected",
+          results: [{ retry: 0, status: "passed", errors: [] }],
+        }],
+      })),
+    })),
+  }
+}
+
+it("requires one passing Chromium result per recovery case in the approved suite", () => {
+  expect(summarizeRecovery(browserReport())).toBe(recoveryCount)
+  const changes: Array<(report: ReturnType<typeof browserReport>) => void> = [
+    r => { r.suites.pop() },
+    r => { r.suites.push(r.suites[0]) },
+    r => { r.suites[1].specs.pop() },
+    r => { r.suites[0].specs[0].title = r.suites[0].specs[1].title },
+    r => { r.suites[0].specs[0].file = r.suites[2].file },
+    r => { r.suites[0].specs[0].tests[0].projectName = "other" },
+    r => { r.suites[0].specs[0].tests[0].status = "flaky" },
+    r => { r.suites[0].specs[0].tests[0].expectedStatus = "failed" },
+    r => { r.suites[0].specs[0].tests[0].results[0].status = "skipped" },
+    r => { r.suites[0].specs[0].tests[0].results[0].retry = 1 },
+    r => { r.stats.skipped++ },
+    r => { r.stats.expected-- },
+  ]
+  for (const corrupt of changes) {
+    const report = browserReport()
+    corrupt(report)
+    expect(() => summarizeRecovery(report)).toThrow()
+  }
+  expect(() => summarizeRecovery({ ...browserReport(), errors: [{}] })).toThrow()
+})
+
+it("checks the full named case matrix for Firefox and WebKit independently of Chromium", () => {
+  const make = () => {
+    const r = browserReport()
+    r.stats.expected = 10
+    for (const suite of r.suites) {
+      suite.specs = suite.specs.filter(s => ["J1-refresh", "J2-approval", "C4-download", "UX-compact", "L2-switch"].includes(s.id))
+        .flatMap(s => ["firefox", "webkit"].map(projectName => ({
+          ...s, id: s.id + projectName, tests: [{ ...s.tests[0], projectName }],
+        })))
+    }
+    return r
+  }
+  expect(summarizeCompatibility(make())).toBe(10)
+  const changes: Array<(r: ReturnType<typeof make>) => void> = [
+    r => { r.suites[1].specs[0].tests[0].projectName = "webkit" },
+    r => { r.suites[1].specs[1].title = "[C1-reload] fixture" },
+    r => { r.suites[0].specs.pop() },
+    r => { r.suites[0].specs[0].tests[0].results[0].retry = 1 },
+    r => { r.suites[0].specs[0].tests[0].status = "skipped" },
+    r => { r.suites[0].specs[0].id = r.suites[0].specs[1].id },
+    r => { r.stats.flaky++ },
+  ]
+  for (const change of changes) {
+    const report = make()
+    change(report)
+    expect(() => summarizeCompatibility(report)).toThrow()
+  }
+  expect(() => summarizeCompatibility(browserReport())).toThrow()
+  expect(() => summarizeRecovery(make())).toThrow()
+})
+
+it("requires one same-account handoff with no retries or substituted workspace tests", () => {
+  const report = browserReport()
+  const file = "hosted-handoff.spec.ts"
+  report.stats.expected = 1
+  const spec = report.suites[0].specs[0]
+  report.suites = [{ file, specs: [{ ...spec, title: "[C2-handoff] fixture", file }] }]
+  expect(summarizeHandoff(report)).toBe(1)
+  expect(() => summarizeHandoff(browserReport())).toThrow()
+  spec.tests[0].results[0].retry = 1
+  expect(() => summarizeHandoff(report)).toThrow()
 })

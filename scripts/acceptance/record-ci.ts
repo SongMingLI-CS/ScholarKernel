@@ -3,6 +3,7 @@ import { readFileSync, statSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { z } from "zod"
 import { currentPlan } from "./io"
+import { summarizeRecovery, summarizeCompatibility, summarizeHandoff } from "./recovery"
 import { summarizeTests } from "./summarize"
 
 // Runs only after all required CI steps succeeded. Keep detailed Vitest output out of artifacts.
@@ -26,6 +27,9 @@ try {
   if (new Set(roles).size !== roles.length || !roles.every(file => all.includes(file))) throw new Error("Suites")
   const ordinary = summarizeTests(json(resolve(env.RUNNER_TEMP, "ordinary.json")), all.filter(f => !roles.includes(f)))
   const restricted = summarizeTests(json(resolve(env.RUNNER_TEMP, "restricted.json")), roles)
+  const recovery = summarizeRecovery(json(resolve(env.RUNNER_TEMP, "recovery.json")))
+  const compatibility = summarizeCompatibility(json(resolve(env.RUNNER_TEMP, "compat.json")))
+  const handoff = summarizeHandoff(json(resolve(env.RUNNER_TEMP, "handoff.json")))
   const academic = z.object({
     suite: z.literal("Offline academic fixtures"), passed: z.literal(true), failures: z.tuple([]),
     cases: z.number().int().positive(),
@@ -41,7 +45,7 @@ try {
   const ci = {
     schema: "scholarkernel.ci/v1", source: github ? "github-actions" : "local", run: github?.GITHUB_RUN_ID ?? null,
     revision: plan.revision, releaseId: plan.releaseId, completedAt: new Date().toISOString(),
-    files: all.length, ordinary, restricted, academic: academic.cases,
+    files: all.length, ordinary, restricted, recovery, compatibility, handoff, academic: academic.cases,
     checks: { lint: !!github, types: !!github, build: true, migrations: !!github, retrieval: true },
   }
   writeFileSync(resolve(env.RUNNER_TEMP, local ? "local.json" : "ci.json"), JSON.stringify(ci, null, 2) + "\n", { flag: "wx" })

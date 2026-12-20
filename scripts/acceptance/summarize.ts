@@ -10,12 +10,19 @@ const report = z.object({
   })).nonempty(),
 })
 
+// Vitest writes slash-separated names on Windows while node:path.resolve uses backslashes.
+// Normalize separators only on drive-qualified paths, retaining the entire path and casing.
+function suitePath(file: string) {
+  return /^[a-z]:[\\/]/i.test(file) ? file.replaceAll("\\", "/") : file
+}
+
 export function summarizeTests(input: unknown, expected: string[]) {
   const { numTotalTests, numPassedTests, testResults } = report.parse(input)
-  const remaining = new Set(expected)
+  const remaining = new Set(expected.map(suitePath))
+  if (remaining.size !== expected.length) throw new Error("Duplicate suite selection")
   let total = 0
   for (const file of testResults) {
-    if (!remaining.delete(file.name)) throw new Error("Unexpected or duplicate suite")
+    if (!remaining.delete(suitePath(file.name))) throw new Error("Unexpected or duplicate suite")
     total += file.assertionResults.length
   }
   if (remaining.size || total !== numTotalTests || total !== numPassedTests) throw new Error("Incomplete test run")
