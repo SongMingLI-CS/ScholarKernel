@@ -1,0 +1,8 @@
+# These files are fingerprinted or executed verbatim during release and recovery.
+/package-lock.json text eol=lf
+/prisma/schema.prisma text eol=lf
+/prisma/migrations/*/migration.sql text eol=lf
+/scripts/provision-roles.sql text eol=lf
+/Dockerfile text eol=lf
+/docker-compose.yml text eol=lf
+/scripts/ops/rehearse.sh text eol=lf

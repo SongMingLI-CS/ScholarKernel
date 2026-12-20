@@ -57,6 +57,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify release files with automatic CRLF conversion enabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          sample=$(mktemp -d "$RUNNER_TEMP/checkout.XXXXXXXX")
+          inputs=(Dockerfile docker-compose.yml package-lock.json prisma/schema.prisma
+                  prisma/migrations/*/migration.sql scripts/provision-roles.sql scripts/ops/rehearse.sh)
+          git -c core.autocrlf=true checkout-index --prefix="$sample/" -- "${inputs[@]}"
+          for file in "${inputs[@]}"; do
+            git cat-file blob "HEAD:$file" | cmp - "$sample/$file"
+            cmp "$file" "$sample/$file"
+          done
+
       - name: Validate release inputs and Compose without starting services
         run: |
           npm run ops:release

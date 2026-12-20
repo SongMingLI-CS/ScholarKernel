@@ -4,6 +4,10 @@
 
 ## 从干净检出开始
 
+**先核对文件字节。** 发布标识和迁移账都使用实际文件字节。仓库在 `.gitattributes` 中给锁文件、数据库模型、迁移 SQL、角色授权、容器配置和演练脚本指定 LF。CI 另外启用 `core.autocrlf=true` 检出这些输入，逐个核对 Git 原始内容、模拟检出与本次构建目录。此项不执行迁移或启动容器。
+
+旧 Windows 工作区可能仍保留 CRLF，即使 Git 报告干净也要复核。用 `git ls-files --eol -- package-lock.json prisma/schema.prisma "prisma/migrations/*/migration.sql" scripts/provision-roles.sql Dockerfile docker-compose.yml scripts/ops/rehearse.sh` 检查。正式构建请在独立新检出中确认这些文件为 `i/lf`、`w/lf`。保留旧环境与制品，切勿在待恢复环境中批量改写换行。若已有库的迁移摘要不一致，停止切换，先在隔离副本使用原始发布材料重演恢复，再由数据库负责人核对差异。不要更新已应用的 SQL 或迁移账来消除报错。
+
 1. 使用 Node 22 和锁文件执行 `npm ci`。在仓库外新建私有证据目录，设置 `D` 为绝对路径。运行 `npm run --silent ops:release > "$D/plan.json"`，得到提交号、发布指纹、镜像输入和迁移清单。若手工改过跟踪文件应先中止。PR 的合并预览、合并后的提交和 `git am` 的结果可能是不同提交；**不要互相复用证据**。
 2. 从当前提交通过的 GitHub Actions 提取 `release-candidate`，将内含的 `ci.json` 与 `rehearsal.json` 放在目录根层。核对仓库、工作流版本、run ID、触发来源、提交和结果。不要把未受审核的 PR 工作流、截图或本地结果作为放行依据。CI 逐文件核对普通和分权测试，拒绝漏跑、重复、跳过或待办，再检查离线质量、生产构建；后续作业执行独立 Docker 演练。配置检查不产生演练通过记录。详见[运维](operations.md)。
 3. 依次执行下表命令。所有报告限定本次提交和指纹，CI 完成时间、演练完成时间和观测窗口均不得来自未来或超过 24 小时。镜像为实际验证的 Docker image ID，不能用 tag、仓库 digest 或新构建的相似镜像代替；如 CI 临时镜像未留存，需在受控环境对拟发布的镜像重新完成相同演练并保留有效报告。
