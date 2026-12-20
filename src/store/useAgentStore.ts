@@ -1,3 +1,4 @@
+import { ApiResponseError } from "@/lib/api-fetch"
 import { create } from "zustand"
 import { persist, subscribeWithSelector } from "zustand/middleware"
 
@@ -7,14 +8,13 @@ import {
   appendMessage,
   clearConversationMessages,
   createConversation as apiCreateConversation,
-  createDocument as apiCreateDocument,
+  fetchDocument,
   deleteConversation as apiDeleteConversation,
   fetchConversation,
   fetchConversations,
   fetchSettings,
   isApiUnauthorizedError,
   patchConversation as apiPatchConversation,
-  patchDocument as apiPatchDocument,
 } from "@/lib/conversation-api"
 
 import {
@@ -22,6 +22,7 @@ import {
   normalizeProviderModel,
   resetProviderDefaults,
   scheduleSettingsSync,
+  cancelSettingsSync,
 } from "@/store/provider-config"
 import {
   clearLegacySessionKeys,
@@ -97,9 +98,72 @@ import type {
 } from "@/store/types"
 
 const messagePersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
-const documentPersistTimer: { id: ReturnType<typeof setTimeout> | null } = { id: null }
+import { clearJobReferences } from "@/lib/agent-job-client"
+import { useLibrary } from "@/store/library"
+import { CanvasSaveQueue, type SavePhase } from "@/lib/canvas-save-queue"
+
+export function conversationReady(s: Pick<AgentStore, "conversations">) {
+  const c = s.conversations
+  return c.cloudReady && !c.loading && (c.phase === "ready"
+    ? !!c.currentId && c.loadedId === c.currentId
+    : c.phase === "idle" && c.currentId === null)
+}
+
+const defaultMemoryProvider = resetProviderDefaults("ollama")
+
+function effectiveProvider(active: ProviderConfig, memory: boolean) {
+  return memory && active.providerId !== "ollama" ? defaultMemoryProvider : active
+}
+
+/** Display and send through the same model without overwriting server preferences. */
+export function selectChatProvider(s: Pick<AgentStore, "settings" | "providers">) {
+  return effectiveProvider(s.providers.active, s.settings.behavior.localOnly)
+}
+
+const noReferences: AcademicReference[] = []
+function composerKey(s: AgentStore) {
+  return s.settings.behavior.localOnly ? "memory" : "server:" + (s.conversations.currentId ?? "")
+}
+
+export function selectReferences(s: AgentStore) {
+  return conversationReady(s) ? s.draftReferences[composerKey(s)] ?? noReferences : noReferences
+}
+
+function omitDraft<T>(items: Record<string, T>, key: string) {
+  const copy = { ...items }
+  delete copy[key]
+  return copy
+}
+
+function discardComposer(s: AgentStore, key: string) {
+  return {
+    drafts: omitDraft(s.drafts, key),
+    draftReferences: omitDraft(s.draftReferences, key),
+    submittedDrafts: omitDraft(s.submittedDrafts, key),
+  }
+}
+
+function emptyView(s: AgentStore, currentId: string | null, loading: boolean): Partial<AgentStore> {
+  return {
+    conversations: { ...s.conversations, currentId, loading, phase: loading ? "loading" : "idle",
+      loadedId: null, requestNo: s.conversations.requestNo + 1 },
+    chat: { messages: [] },
+    workflow: { version: Date.now(), activeNodeId: null, isPlannerOutput: false, nodes: [] },
+    canvas: { activeDocument: null, canvasOpen: false },
+    pendingCanvases: [],
+    topology: buildTopologyForActiveProvider(selectChatProvider(s)),
+    inference: { ...s.inference, streaming: null },
+    intervention: { sessionId: null, jobId: null, pendingNodeId: null, reason: null },
+  }
+}
 
 type AgentStore = {
+  sessionGeneration: number
+  actorId?: string
+  pendingCanvases: Pick<ScholarDocument, "id" | "title">[]
+  drafts: Record<string, string>
+  draftReferences: Record<string, AcademicReference[]>
+  submittedDrafts: Record<string, string>
   settings: AgentSettings
   ui: {
     activePanel: PanelId
@@ -109,13 +173,15 @@ type AgentStore = {
   }
   chat: {
     messages: ChatMessage[]
-    attachedReferences: AcademicReference[]
   }
   conversations: {
     items: ConversationSummary[]
     currentId: string | null
     loading: boolean
     cloudReady: boolean
+    phase: "idle" | "loading" | "ready" | "failed"
+    loadedId: string | null
+    requestNo: number
   }
   keys: KeyStatus
   hosted: boolean
@@ -140,17 +206,26 @@ type AgentStore = {
     history: InferenceMetrics[]
   }
   canvas: {
+    memoryDocuments?: Record<string, ScholarDocument>
     activeDocument: ScholarDocument | null
     canvasOpen: boolean
+    savePhase?: SavePhase
+    server?: ScholarDocument
+    generatedVersion?: number
+    manual?: boolean
+    preview?: boolean
   }
   intervention: {
     sessionId: string | null
     jobId: string | null
+    approvalId?: string
+    attempt?: number
     pendingNodeId: string | null
     reason: string | null
   }
 
   actions: {
+    setDraft: (key: string, value: string | ((previous: string) => string)) => void
     setActivePanel: (panel: PanelId) => void
     setSidebarDrawerOpen: (open: boolean) => void
     setTheme: (theme: ThemeMode) => void
@@ -179,6 +254,8 @@ type AgentStore = {
     setChatMessages: (messages: ChatMessage[]) => void
     pushChatMessage: (m: ChatMessage) => void
     patchChatMessage: (id: string, patch: Partial<ChatMessage>, persist?: boolean) => void
+    markDraftSubmitted: (origin: string, conversationId: string, id: string, text: string, refs: AcademicReference[]) => void
+    resolveSubmittedDraft: (conversationId: string, id: string, accepted: boolean) => void
     setAttachedReferences: (refs: AcademicReference[]) => void
     appendAttachedReferences: (refs: AcademicReference[]) => void
     clearAttachedReferences: () => void
@@ -199,7 +276,7 @@ type AgentStore = {
     patchWorkflowNode: (id: string, patch: Partial<WorkflowNode>) => void
     appendNodeLog: (id: string, line: string) => void
     applyNodeProgress: (payload: import("@/lib/agent/executor-types").NodeProgressPayload) => void
-    setInterventionPending: (input: { sessionId: string; nodeId: string; reason: string; jobId?: string }) => void
+    setInterventionPending: (input: { sessionId: string; nodeId: string; reason: string; jobId?: string; approvalId?: string; attempt?: number }) => void
     clearInterventionPending: () => void
     startInferenceStream: (input: StartInferenceStreamInput) => void
     patchActiveInferenceStream: (input: {
@@ -222,8 +299,16 @@ type AgentStore = {
     heartbeatSessionKeys: () => void
     setCanvasOpen: (open: boolean) => void
     closeCanvas: () => void
+    openDocument: (documentId: string, generatedVersion?: number, signal?: AbortSignal) => Promise<boolean>
+    openPendingCanvas: (id: string) => boolean
+    flushPendingCanvases: () => void
+    retryCanvas: () => void
+    copyCanvas: () => void
+    useServerCanvas: () => void
+    clearSession: () => void
+    hasDrafts: () => boolean
     applyScholarCanvasStream: (input: { title: string; content: string; complete: boolean; persist?: boolean }) => void
-    updateCanvasContent: (content: string) => void
+    updateCanvasContent: (content: string, documentId?: string) => void
   }
 }
 
@@ -353,14 +438,65 @@ export function buildTopologyForActiveProvider(active: ProviderConfig): Topology
 export const useAgentStore = create<AgentStore>()(
   persist(
     subscribeWithSelector((set, get) => {
+      let documentRequest = 0
+      let hydration = 0
+      let listRequest = 0
+      const saves = new CanvasSaveQueue(({ draft, server, phase }, previousId, messageId) => {
+        const st = get()
+        if (st.conversations.loadedId !== draft.conversationId || st.settings.behavior.localOnly) return
+        if (messageId && !draft.id.startsWith("local-")) st.actions.patchChatMessage(messageId, {
+          canvas: { documentId: draft.id, generatedVersion: 1 },
+        }, false)
+        set(s => ({
+          pendingCanvases: pendingList(draft.conversationId),
+          ...(s.canvas.activeDocument?.id === previousId
+            ? { canvas: { ...s.canvas, activeDocument: draft, savePhase: phase, server } }
+            : {}),
+        }))
+      })
+      // Only expose entries belonging to the loaded conversation. The save
+      // queue holds the actual drafts and is dropped on identity changes.
+      function pendingList(id: string) {
+        return saves.pending(id).map(({ draft }) => ({ id: draft.id, title: draft.title }))
+      }
       const logBuffer: Record<string, string[]> = {}
       let flushLogRaf: number | null = null
+
+      const clearTransient = () => {
+        documentRequest++
+        hydration++
+        listRequest++
+        saves.clear()
+        for (const timer of messagePersistTimers.values()) clearTimeout(timer)
+        messagePersistTimers.clear()
+        if (flushLogRaf != null && typeof window !== "undefined") window.cancelAnimationFrame(flushLogRaf)
+        flushLogRaf = null
+        for (const id of Object.keys(logBuffer)) delete logBuffer[id]
+        cancelSettingsSync()
+        clearJobReferences()
+        clearLegacySessionKeys()
+        useLibrary.getState().clear()
+      }
+
+      const changeMode = (s: AgentStore, localOnly: boolean | undefined) => {
+        if (typeof localOnly !== "boolean" || s.settings.behavior.localOnly === localOnly) return {}
+        const composer = discardComposer(s, "memory")
+        saves.setSuspended(localOnly)
+        useLibrary.getState().clear()
+        return { ...emptyView(s, null, false), ...composer,
+          topology: buildTopologyForActiveProvider(effectiveProvider(s.providers.active, localOnly)) }
+      }
 
       const scheduleLogFlush = () => {
         if (typeof window === "undefined") return
         if (flushLogRaf != null) return
+        const requestNo = get().conversations.requestNo
         flushLogRaf = window.requestAnimationFrame(() => {
           flushLogRaf = null
+          if (requestNo !== get().conversations.requestNo) {
+            for (const id of Object.keys(logBuffer)) delete logBuffer[id]
+            return
+          }
           set((s) => {
             const ids = Object.keys(logBuffer)
             if (ids.length === 0) return s
@@ -380,6 +516,8 @@ export const useAgentStore = create<AgentStore>()(
       }
 
       return {
+        sessionGeneration: 0,
+        pendingCanvases: [], drafts: {}, draftReferences: {}, submittedDrafts: {},
         settings: {
           theme: "dark",
           lang: "zh",
@@ -390,13 +528,12 @@ export const useAgentStore = create<AgentStore>()(
         ui: { activePanel: "chat", corsHelp: { open: false }, toast: { open: false }, sidebarDrawerOpen: false },
         chat: {
           messages: [],
-          attachedReferences: [],
         },
         conversations: {
           items: [],
           currentId: null,
           loading: false,
-          cloudReady: false,
+          cloudReady: false, phase: "idle", loadedId: null, requestNo: 0,
         },
         keys: { hasMasterPassword: false, hasEncryptedKeys: false, unlocked: false },
         hosted: false,
@@ -423,7 +560,13 @@ export const useAgentStore = create<AgentStore>()(
         intervention: { sessionId: null, jobId: null, pendingNodeId: null, reason: null },
 
         actions: {
-          // State guard: only change activePanel string; no side effects.
+          setDraft: (key, update) => set(s => {
+          const drafts = { ...s.drafts }
+          const text = typeof update === "function" ? update(drafts[key] ?? "") : update
+          if (text) drafts[key] = text
+          else delete drafts[key]
+          return { drafts, submittedDrafts: omitDraft(s.submittedDrafts, key) }
+        }),
           setActivePanel: (panel) => set((s) => ({ ...s, ui: { ...s.ui, activePanel: panel } })),
           setSidebarDrawerOpen: (open) => set((s) => ({ ...s, ui: { ...s.ui, sidebarDrawerOpen: open } })),
         setTheme: (theme) =>
@@ -440,7 +583,7 @@ export const useAgentStore = create<AgentStore>()(
         patchSettings: (patch) =>
           set((s) => ({
             ...s,
-            settings: { ...s.settings, ...patch },
+            settings: { ...s.settings, theme: patch.theme ?? s.settings.theme, lang: patch.lang ?? s.settings.lang },
           })),
         patchInferenceSettings: (patch) =>
           set((s) => ({
@@ -450,6 +593,7 @@ export const useAgentStore = create<AgentStore>()(
         patchBehaviorSettings: (patch) =>
           set((s) => ({
             ...s,
+            ...changeMode(s, patch.localOnly),
             settings: { ...s.settings, behavior: { ...s.settings.behavior, ...patch } },
           })),
         patchUiSettings: (patch) =>
@@ -477,8 +621,7 @@ export const useAgentStore = create<AgentStore>()(
               window.localStorage.removeItem("scholarkernel-agent-store")
               window.localStorage.removeItem("sk:keys:v1")
             }
-            clearLegacySessionKeys()
-            scheduleSettingsSync({ runtimeKeys: null })
+            clearTransient()
 
             const nextSettings: AgentSettings = {
               theme: s.settings.theme,
@@ -491,12 +634,15 @@ export const useAgentStore = create<AgentStore>()(
 
             return {
               ...s,
-              settings: nextSettings,
+              ...emptyView(s, null, false),
+              sessionGeneration: s.sessionGeneration + 1,
+              drafts: {}, draftReferences: {}, submittedDrafts: {},
+              settings: { ...nextSettings, behavior: { ...nextSettings.behavior, localOnly: s.settings.behavior.localOnly } },
               providers: {
                 ...s.providers,
                 active: resetProviderDefaults("ollama"),
               },
-              inference: { ...s.inference, history: [] },
+              inference: { last: null, streaming: null, history: [] },
               workflow: { version: 1, activeNodeId: null, isPlannerOutput: false, nodes: [] },
               runtimeKeys: null,
               keys: { ...s.keys, unlocked: false, hasEncryptedKeys: false, hasMasterPassword: false },
@@ -508,7 +654,8 @@ export const useAgentStore = create<AgentStore>()(
               ...s.settings,
               ...(settings ?? {}),
               inference: { ...s.settings.inference, ...(settings?.inference ?? {}) },
-              behavior: { ...s.settings.behavior, ...(settings?.behavior ?? {}) },
+              // A configuration file cannot grant permission to save a local conversation.
+              behavior: { ...s.settings.behavior, ...(settings?.behavior ?? {}), localOnly: s.settings.behavior.localOnly },
               ui: { ...s.settings.ui, ...(settings?.ui ?? {}) },
             }
             applyThemeToDom(nextSettings.theme)
@@ -572,7 +719,7 @@ export const useAgentStore = create<AgentStore>()(
                 ...s.providers,
                 active: nextActive,
               },
-              topology: shouldHydrateTopology ? buildTopologyForActiveProvider(nextActive) : s.topology,
+              topology: shouldHydrateTopology ? buildTopologyForActiveProvider(effectiveProvider(nextActive, s.settings.behavior.localOnly)) : s.topology,
             }
           }),
         resetProviderDefaults: (providerId) =>
@@ -582,7 +729,7 @@ export const useAgentStore = create<AgentStore>()(
             return {
               ...s,
               providers: { ...s.providers, active: nextActive },
-              topology: shouldHydrateTopology ? buildTopologyForActiveProvider(nextActive) : s.topology,
+              topology: shouldHydrateTopology ? buildTopologyForActiveProvider(effectiveProvider(nextActive, s.settings.behavior.localOnly)) : s.topology,
             }
           }),
         setKeyStatus: (patch) =>
@@ -644,20 +791,38 @@ export const useAgentStore = create<AgentStore>()(
             },
           })),
         setChatMessages: (messages) => set((s) => ({ ...s, chat: { ...s.chat, messages } })),
-        setAttachedReferences: (refs) =>
-          set((s) => ({ ...s, chat: { ...s.chat, attachedReferences: refs } })),
-        appendAttachedReferences: (refs) => {
-          if (!refs.length) return
-          set((s) => ({
-            ...s,
-            chat: { ...s.chat, attachedReferences: [...s.chat.attachedReferences, ...refs] },
-          }))
+        // Keep text and references together until a receipt is confirmed. Editing either
+        // disassociates the composer from the pending request, even if the text is retyped.
+        markDraftSubmitted: (origin, conversationId, id, text, refs) => set(s => {
+          const key = "server:" + conversationId
+          if (!conversationReady(s) || composerKey(s) !== key || s.drafts[origin] !== text ||
+              (s.draftReferences[origin] ?? noReferences) !== refs) return s
+          const next = discardComposer(s, origin)
+          next.drafts[key] = text
+          if (refs.length) next.draftReferences[key] = refs
+          next.submittedDrafts[key] = id
+          return next
+        }),
+        resolveSubmittedDraft: (conversationId, id, accepted) => set(s => {
+          const key = "server:" + conversationId
+          if (s.submittedDrafts[key] !== id) return s
+          return accepted ? discardComposer(s, key) : { submittedDrafts: omitDraft(s.submittedDrafts, key) }
+        }),
+        setAttachedReferences: refs => set(s => {
+          if (!conversationReady(s)) return s
+          const key = composerKey(s)
+          const draftReferences = omitDraft(s.draftReferences, key)
+          if (refs.length) draftReferences[key] = refs
+          return { draftReferences, submittedDrafts: omitDraft(s.submittedDrafts, key) }
+        }),
+        appendAttachedReferences: refs => {
+          if (refs.length) get().actions.setAttachedReferences([...selectReferences(get()), ...refs])
         },
-        clearAttachedReferences: () => set((s) => ({ ...s, chat: { ...s.chat, attachedReferences: [] } })),
+        clearAttachedReferences: () => get().actions.setAttachedReferences([]),
         pushChatMessage: (m) => {
           set((s) => ({ ...s, chat: { ...s.chat, messages: [...s.chat.messages, m] } }))
           const convId = get().conversations.currentId
-          if (!convId || m.role === "system") return
+          if (!convId || m.role === "system" || !conversationReady(get()) || get().settings.behavior.localOnly) return
           void appendMessage(convId, chatMessageToCreateBody(m)).catch((e) =>
             console.error("[persist message]", e)
           )
@@ -672,9 +837,13 @@ export const useAgentStore = create<AgentStore>()(
         },
         persistChatMessage: (m) => {
           const convId = get().conversations.currentId
-          if (!convId || m.role === "system") return
+          if (!convId || m.role === "system" || !conversationReady(get()) || get().settings.behavior.localOnly) return
 
+          const { sessionGeneration, conversations: { requestNo } } = get()
           const run = () => {
+            const view = get()
+            if (sessionGeneration !== view.sessionGeneration || requestNo !== view.conversations.requestNo ||
+                !conversationReady(view) || view.settings.behavior.localOnly || convId !== view.conversations.loadedId) return
             void appendMessage(convId, chatMessageToCreateBody(m)).catch((e) =>
               console.error("[persist message]", e)
             )
@@ -693,10 +862,13 @@ export const useAgentStore = create<AgentStore>()(
         initializeCloud: async () => {
           const st = get()
           if (st.conversations.cloudReady) return
+          const attempt = ++hydration
+          const listId = ++listRequest
           set((s) => ({ ...s, conversations: { ...s.conversations, loading: true } }))
           clearLegacySessionKeys()
           try {
             const [settings, list] = await Promise.all([fetchSettings(), fetchConversations()])
+            if (attempt !== hydration) return
             const cloudKeys = settings.hosted ? null : sanitizeRuntimeKeys(settings.runtimeKeys)
             const unlocked = cloudKeys != null
 
@@ -707,13 +879,14 @@ export const useAgentStore = create<AgentStore>()(
             set((s) => ({
               ...s,
               settings: { ...s.settings, theme: settings.theme ?? s.settings.theme },
+              actorId: settings.userId,
               hosted: settings.hosted === true,
               runtimeKeys: cloudKeys,
               keys: { ...s.keys, unlocked },
               conversations: {
                 ...s.conversations,
-                items: list,
-                loading: false,
+                items: listId === listRequest ? list : s.conversations.items,
+                loading: s.conversations.phase === "loading",
                 cloudReady: true,
               },
             }))
@@ -723,11 +896,12 @@ export const useAgentStore = create<AgentStore>()(
                 ? new URLSearchParams(window.location.search).get("c")
                 : null
 
-            if (urlConvId && list.some((c) => c.id === urlConvId)) {
+            if (get().conversations.requestNo === st.conversations.requestNo && urlConvId && list.some((c) => c.id === urlConvId)) {
               await get().actions.switchConversation(urlConvId)
             }
           } catch (e) {
-            console.error("[initializeCloud]", e)
+            if (attempt !== hydration) return
+            console.error("[initializeCloud] initialization unavailable")
             if (isApiUnauthorizedError(e)) {
               get().actions.pushToast({
                 messageKey: "session.heartbeat.expired",
@@ -742,56 +916,70 @@ export const useAgentStore = create<AgentStore>()(
           }
         },
         fetchConversationsList: async () => {
+          const seq = ++listRequest
           const list = await fetchConversations()
+          if (seq !== listRequest) return
           set((s) => ({ ...s, conversations: { ...s.conversations, items: list } }))
         },
         createConversation: async () => {
-          const conv = await apiCreateConversation()
-          set((s) => ({
-            ...s,
-            conversations: {
-              ...s.conversations,
-              items: [conv, ...s.conversations.items.filter((c) => c.id !== conv.id)],
-              currentId: conv.id,
-            },
-            chat: { messages: [], attachedReferences: [] },
-            workflow: { version: Date.now(), activeNodeId: null, isPlannerOutput: false, nodes: [] },
-            topology: buildTopologyForActiveProvider(s.providers.active),
-            canvas: { activeDocument: null, canvasOpen: false },
-          }))
-          return conv
+          const st = get()
+          if (st.settings.behavior.localOnly) throw new Error("MemoryOnly")
+          const requestNo = st.conversations.requestNo + 1
+          set(emptyView(st, null, true))
+          try {
+            const conv = await apiCreateConversation()
+            if (get().conversations.requestNo !== requestNo) throw new Error("ConversationChanged")
+            listRequest++
+            set(s => ({ conversations: {
+              ...s.conversations, items: [conv, ...s.conversations.items.filter(c => c.id !== conv.id)],
+              currentId: conv.id, loadedId: conv.id, loading: false, phase: "ready",
+            } }))
+            return conv
+          } catch (error) {
+            if (get().conversations.requestNo === requestNo) set(s => ({ conversations: { ...s.conversations, phase: "idle", loading: false } }))
+            throw error
+          }
         },
-        switchConversation: async (id) => {
-          const current = get()
-          if (current.conversations.currentId === id && (current.conversations.loading || current.chat.messages.length > 0)) return
-          set((s) => ({
-            ...s,
-            conversations: { ...s.conversations, currentId: id, loading: true },
-            workflow: { version: Date.now(), activeNodeId: null, isPlannerOutput: false, nodes: [] },
-            canvas: { activeDocument: null, canvasOpen: false },
-          }))
+        switchConversation: async id => {
+          const st = get()
+          if (st.settings.behavior.localOnly) return
+          if (st.conversations.currentId === id && ["loading", "ready"].includes(st.conversations.phase)) return
+          const requestNo = st.conversations.requestNo + 1
+          const current = () => get().conversations.requestNo === requestNo && get().conversations.currentId === id
+          set(emptyView(st, id, true))
           try {
             const detail = await fetchConversation(id, { includeCanvas: true })
-            if (get().conversations.currentId !== id) return
+            if (!current()) return
+            if (detail.id !== id) throw new Error("ConversationMismatch")
             const messages = detail.messages.map(prismaMessageToChat)
-            set((s) => ({
-              ...s,
-              chat: { messages, attachedReferences: [] },
-              canvas: { activeDocument: detail.activeDocument ?? null, canvasOpen: false },
-              conversations: { ...s.conversations, currentId: id, loading: false },
-              topology: buildTopologyForActiveProvider(s.providers.active),
+            const pending = saves.pending(id).at(-1)
+            const document = detail.activeDocument?.conversationId === id ? detail.activeDocument : null
+            set(s => ({
+              chat: { messages },
+              pendingCanvases: pendingList(id),
+              canvas: { activeDocument: pending?.draft ?? document, canvasOpen: !!pending,
+                savePhase: pending?.phase, server: pending?.server, manual: !!pending },
+              conversations: { ...s.conversations, loadedId: id, loading: false, phase: "ready" },
             }))
-          } catch (e) {
-            console.error("[switchConversation]", e)
-            set((s) => ({ ...s, conversations: { ...s.conversations, loading: false } }))
+          } catch {
+            if (current()) set(s => ({ conversations: { ...s.conversations, loading: false, phase: "failed" } }))
           }
         },
         clearCurrentConversation: async () => {
-          const convId = get().conversations.currentId
-          if (!convId) return
+          if (get().settings.behavior.localOnly) {
+            set(s => discardComposer(s, "memory"))
+            set(emptyView(get(), null, false))
+            return
+          }
+          const { currentId: convId, requestNo } = get().conversations
+          if (!convId || !conversationReady(get())) return
           try {
             await clearConversationMessages(convId)
           } catch (e) {
+            if (e instanceof ApiResponseError && e.code === "ACTIVE_CONVERSATION_JOBS") {
+              get().actions.pushToast({ messageKey: "chat.jobs.active", variant: "error", ttlMs: 7000 })
+              return Promise.reject(e)
+            }
             console.error("[clearCurrentConversation]", e)
             get().actions.pushToast({
               messageKey: "chat.clear.failed",
@@ -801,17 +989,21 @@ export const useAgentStore = create<AgentStore>()(
             })
             throw e
           }
+          if (get().conversations.requestNo !== requestNo) return
           set((s) => ({
             ...s,
-            chat: { messages: [], attachedReferences: [] },
+            chat: { messages: [] },
             workflow: { version: Date.now(), activeNodeId: null, isPlannerOutput: false, nodes: [] },
-            topology: buildTopologyForActiveProvider(s.providers.active),
+            topology: buildTopologyForActiveProvider(selectChatProvider(s)),
           }))
           get().actions.pushToast({ messageKey: "chat.clear.done", variant: "success", ttlMs: 2400 })
         },
         renameConversation: async (id, title) => {
           try {
+            const generation = get().sessionGeneration
             const updated = await apiPatchConversation(id, { title })
+            if (generation !== get().sessionGeneration) return
+            listRequest++
             set((s) => ({
               ...s,
               conversations: {
@@ -831,7 +1023,10 @@ export const useAgentStore = create<AgentStore>()(
           }
         },
         togglePinConversation: async (id, isPinned) => {
+          const generation = get().sessionGeneration
           const updated = await apiPatchConversation(id, { isPinned })
+          if (generation !== get().sessionGeneration) return
+          listRequest++
           set((s) => {
             const items = s.conversations.items.map((c) => (c.id === id ? { ...c, ...updated } : c))
             items.sort((a, b) => {
@@ -842,9 +1037,14 @@ export const useAgentStore = create<AgentStore>()(
           })
         },
         deleteConversation: async (id) => {
+          const generation = get().sessionGeneration
           try {
             await apiDeleteConversation(id)
           } catch (e) {
+            if (e instanceof ApiResponseError && e.code === "ACTIVE_CONVERSATION_JOBS") {
+              get().actions.pushToast({ messageKey: "chat.jobs.active", variant: "error", ttlMs: 7000 })
+              return Promise.reject(e)
+            }
             console.error("[deleteConversation]", e)
             get().actions.pushToast({
               messageKey: "sidebar.toast.deleteFailed",
@@ -855,20 +1055,26 @@ export const useAgentStore = create<AgentStore>()(
             throw e
           }
           const st = get()
+          if (generation !== st.sessionGeneration) return
+          listRequest++
+          set(s => discardComposer(s, "server:" + id))
           const remaining = st.conversations.items.filter((c) => c.id !== id)
+          saves.clear(id)
           const wasCurrent = st.conversations.currentId === id
           set((s) => ({
             ...s,
             conversations: {
               ...s.conversations,
               items: remaining,
-              currentId: wasCurrent ? null : s.conversations.currentId,
+              ...(wasCurrent ? { currentId: null, loadedId: null, requestNo: s.conversations.requestNo + 1, phase: "idle" as const, loading: false } : {}),
             },
             ...(wasCurrent
               ? {
-                  chat: { messages: [], attachedReferences: [] },
+                  chat: { messages: [] },
+                  canvas: { activeDocument: null, canvasOpen: false },
+                  pendingCanvases: [],
                   workflow: { version: Date.now(), activeNodeId: null, isPlannerOutput: false, nodes: [] },
-                  topology: buildTopologyForActiveProvider(s.providers.active),
+                  topology: buildTopologyForActiveProvider(selectChatProvider(s)),
                   inference: { ...s.inference, streaming: null },
                 }
               : {}),
@@ -985,10 +1191,10 @@ export const useAgentStore = create<AgentStore>()(
               }),
             },
           })),
-        setInterventionPending: ({ sessionId, nodeId, reason, jobId }) =>
+        setInterventionPending: ({ sessionId, nodeId, reason, jobId, approvalId, attempt }) =>
           set((s) => ({
             ...s,
-            intervention: { sessionId, jobId: jobId ?? null, pendingNodeId: nodeId, reason },
+            intervention: { sessionId, approvalId, attempt, jobId: jobId ?? null, pendingNodeId: nodeId, reason },
           })),
         clearInterventionPending: () =>
           set((s) => ({
@@ -1134,123 +1340,119 @@ export const useAgentStore = create<AgentStore>()(
         resetTopology: () =>
           set((s) => ({
             ...s,
-            topology: buildTopologyForActiveProvider(s.providers.active),
+            topology: buildTopologyForActiveProvider(selectChatProvider(s)),
           })),
         heartbeatSessionKeys: () => {
           /* Route B: keys live in cloud memory; no sessionStorage heartbeat */
         },
         setCanvasOpen: (open) => set((s) => ({ ...s, canvas: { ...s.canvas, canvasOpen: open } })),
-        closeCanvas: () =>
-          set((s) => ({
-            ...s,
-            canvas: { activeDocument: s.canvas.activeDocument, canvasOpen: false },
-          })),
+        closeCanvas: () => {
+          documentRequest++
+          set(s => ({ canvas: { ...s.canvas, canvasOpen: false } }))
+        },
+        hasDrafts: () => !!Object.keys(get().drafts).length || !!Object.keys(get().draftReferences).length || !!saves.pending().length || (get().settings.behavior.localOnly &&
+          (!!get().chat.messages.length || !!get().canvas.activeDocument)),
+        clearSession: () => {
+          clearTransient()
+          set(s => ({ ...emptyView(s, null, false), runtimeKeys: null, actorId: undefined, hosted: false,
+            sessionGeneration: s.sessionGeneration + 1, drafts: {}, draftReferences: {}, submittedDrafts: {}, keys: { ...s.keys, unlocked: false },
+            inference: { last: null, streaming: null, history: [] },
+            ui: { ...s.ui, activePanel: "chat", corsHelp: { open: false }, toast: { open: false } },
+            conversations: { ...s.conversations, items: [], currentId: null, loadedId: null,
+              requestNo: s.conversations.requestNo + 1, loading: false, phase: "idle", cloudReady: false } }))
+        },
+        openDocument: async (documentId, generatedVersion, signal) => {
+          if (signal?.aborted) return false
+          const st = get()
+          const { currentId, requestNo } = st.conversations
+          if (!conversationReady(st)) return false
+          if (st.settings.behavior.localOnly) {
+            const doc = st.canvas.memoryDocuments?.[documentId]
+            if (!doc || doc.id !== documentId) return false
+            set({ canvas: { ...st.canvas, activeDocument: doc, canvasOpen: true, manual: true, preview: false } })
+            return true
+          }
+          if (!currentId) return false
+          const seq = ++documentRequest
+          const doc = await fetchDocument(currentId, documentId, signal)
+          if (signal?.aborted || seq !== documentRequest || get().conversations.requestNo !== requestNo ||
+            doc.id !== documentId || doc.conversationId !== currentId) return false
+          const pending = saves.find(doc)
+          set({ canvas: { activeDocument: pending?.draft ?? doc, generatedVersion, canvasOpen: true,
+            savePhase: pending?.phase, server: pending?.server, manual: !!pending } })
+          return true
+        },
+        openPendingCanvas: id => {
+          const st = get()
+          const conversationId = st.conversations.loadedId
+          if (!conversationId || !conversationReady(st) || st.settings.behavior.localOnly) return false
+          const entry = saves.pending(conversationId).find(e => e.draft.id === id)
+          if (!entry) return false
+          documentRequest++
+          set({ canvas: { activeDocument: entry.draft, savePhase: entry.phase, server: entry.server,
+            canvasOpen: true, manual: true } })
+          return true
+        },
+        flushPendingCanvases: () => {
+          if (!get().settings.behavior.localOnly) saves.flushQueued()
+        },
+        retryCanvas: () => {
+          const doc = get().canvas.activeDocument
+          if (doc) void saves.retry(doc)
+        },
+        useServerCanvas: () => {
+          const { activeDocument, server } = get().canvas
+          if (!activeDocument || !server) return
+          saves.discard(activeDocument)
+          set({ pendingCanvases: pendingList(activeDocument.conversationId),
+            canvas: { activeDocument: server, canvasOpen: true } })
+        },
+        copyCanvas: () => {
+          const st = get()
+          const prev = st.canvas.activeDocument
+          if (!prev || !conversationReady(st) || st.settings.behavior.localOnly || !st.conversations.currentId) return
+          const doc = { ...prev, id: `local-${randomId()}`, conversationId: st.conversations.currentId,
+            title: prev.title.slice(0, 490) + " (copy)", version: 1 }
+          saves.discard(prev)
+          set({ canvas: { activeDocument: doc, canvasOpen: true, manual: true } })
+          saves.schedule(doc, 0)
+        },
         applyScholarCanvasStream: ({ title, content, complete, persist = true }) => {
           const st = get()
-          const convId = st.conversations.currentId
-          const prev = st.canvas.activeDocument
-          const nowIso = new Date().toISOString()
-
-          const nextDoc: ScholarDocument = prev
-            ? {
-                ...prev,
-                title: title.trim() || prev.title,
-                content,
-                updatedAt: nowIso,
-                ...(complete && content !== prev.content ? { version: prev.version + 1 } : {}),
-              }
-            : {
-                id: `local-${randomId()}`,
-                conversationId: convId ?? "",
-                title: title.trim() || "未命名文档",
-                content,
-                version: 1,
-                createdAt: nowIso,
-                updatedAt: nowIso,
-              }
-
-          set((s) => ({
-            ...s,
-            canvas: { activeDocument: nextDoc, canvasOpen: true },
-          }))
-
-          if (!convId || !persist) return
-
-          const schedulePersist = () => {
-            if (documentPersistTimer.id) clearTimeout(documentPersistTimer.id)
-            documentPersistTimer.id = setTimeout(() => {
-              documentPersistTimer.id = null
-              const cur = get()
-              const doc = cur.canvas.activeDocument
-              const cid = cur.conversations.currentId
-              if (!doc || !cid) return
-
-              if (doc.id.startsWith("local-")) {
-                void apiCreateDocument(cid, { title: doc.title, content: doc.content })
-                  .then((saved) => {
-                    set((s) => ({
-                      ...s,
-                      canvas: {
-                        ...s.canvas,
-                        activeDocument: s.canvas.activeDocument?.id === doc.id ? saved : s.canvas.activeDocument,
-                      },
-                    }))
-                  })
-                  .catch((e) => console.error("[create document]", e))
-                return
-              }
-
-              void apiPatchDocument(cid, doc.id, { title: doc.title, content: doc.content }).catch((e) =>
-                console.error("[patch document]", e)
-              )
-            }, complete ? 400 : 900)
+          const memory = st.settings.behavior.localOnly && complete && persist && !st.conversations.currentId
+          if ((!memory && st.canvas.manual) || (!conversationReady(st) && (st.conversations.currentId || st.conversations.loading))) return
+          const prev = st.canvas.preview ? st.canvas.activeDocument : null
+          const time = new Date().toISOString()
+          const doc: ScholarDocument = {
+            id: prev?.id ?? `local-${randomId()}`, conversationId: st.conversations.currentId ?? "",
+            title: title.trim() || "未命名文档", content, version: 1,
+            createdAt: prev?.createdAt ?? time, updatedAt: time,
           }
-
-          schedulePersist()
+          if (memory) {
+            const messageId = st.inference.streaming?.assistantMessageId
+            const memoryDocuments = { ...st.canvas.memoryDocuments, [doc.id]: doc }
+            set({ canvas: st.canvas.manual ? { ...st.canvas, memoryDocuments } : { activeDocument: doc, canvasOpen: true, memoryDocuments } })
+            if (messageId) st.actions.patchChatMessage(messageId, { canvas: { documentId: doc.id, generatedVersion: 1 } }, false)
+            return
+          }
+          set({ canvas: { memoryDocuments: st.canvas.memoryDocuments, activeDocument: doc, canvasOpen: true, preview: !complete || !persist } })
+          if (complete && persist && doc.conversationId && !st.settings.behavior.localOnly) {
+            saves.schedule(doc, 400, st.inference.streaming?.assistantMessageId)
+          }
         },
-        updateCanvasContent: (content) => {
+        updateCanvasContent: (content, documentId) => {
           const st = get()
           const prev = st.canvas.activeDocument
-          if (!prev) return
-          const nowIso = new Date().toISOString()
-          const nextDoc: ScholarDocument = { ...prev, content, updatedAt: nowIso }
-          set((s) => ({
-            ...s,
-            canvas: { ...s.canvas, activeDocument: nextDoc },
-          }))
-
-          const convId = st.conversations.currentId
-          if (!convId) return
-
-          if (documentPersistTimer.id) clearTimeout(documentPersistTimer.id)
-          documentPersistTimer.id = setTimeout(() => {
-            documentPersistTimer.id = null
-            const cur = get()
-            const doc = cur.canvas.activeDocument
-            const cid = cur.conversations.currentId
-            if (!doc || !cid) return
-
-            if (doc.id.startsWith("local-")) {
-              void apiCreateDocument(cid, { title: doc.title, content: doc.content })
-                .then((saved) => {
-                  set((s) => ({
-                    ...s,
-                    canvas: {
-                      ...s.canvas,
-                      activeDocument: s.canvas.activeDocument?.id === doc.id ? saved : s.canvas.activeDocument,
-                    },
-                  }))
-                })
-                .catch((e) => console.error("[create document]", e))
-              return
-            }
-
-            void apiPatchDocument(cid, doc.id, { title: doc.title, content: doc.content }).catch((e) =>
-              console.error("[patch document]", e)
-            )
-          }, 900)
+          if (!prev || (documentId && prev.id !== documentId) || prev.content === content || !conversationReady(st)) return
+          const doc = { ...prev, content, updatedAt: new Date().toISOString() }
+          set({ canvas: { ...st.canvas, activeDocument: doc, manual: true, preview: false,
+            ...(st.settings.behavior.localOnly ? { memoryDocuments: { ...st.canvas.memoryDocuments, [doc.id]: doc } } : {}),
+          } })
+          if (doc.conversationId && !st.settings.behavior.localOnly && doc.conversationId === st.conversations.loadedId) {
+            saves.schedule(doc)
+          }
         },
-        },
+      },
       }
     }),
     {
@@ -1325,4 +1527,3 @@ export function requireRuntimeKeyForProvider(
   if (!isUsableApiKey(key)) throw new Error("MissingApiKey")
   return key
 }
-

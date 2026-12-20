@@ -11,11 +11,13 @@ export const AssistantBubbleContent = memo(function AssistantBubbleContent({
   className,
   fallbackPrefix,
   onViewInCanvas,
+  onDownload,
 }: {
   content: string
   className?: string
   fallbackPrefix?: string
   onViewInCanvas?: () => void
+  onDownload?: () => void
 }) {
   const segments = useMemo(
     () => (bubbleContentHasCanvasCard(content) ? parseBubbleContentSegments(content) : null),
@@ -34,6 +36,7 @@ export const AssistantBubbleContent = memo(function AssistantBubbleContent({
             key={`canvas-card-${i}`}
             card={seg.card}
             onViewInCanvas={onViewInCanvas}
+            onDownload={onDownload}
           />
         ) : (
           <AcademicMarkdown

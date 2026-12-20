@@ -1,6 +1,6 @@
 "use client"
 
-import { FileText, Loader2, Zap } from "lucide-react"
+import { Download, FileText, Loader2, Zap } from "lucide-react"
 import { memo } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -11,10 +11,12 @@ import { cn } from "@/lib/utils"
 export const CanvasChatPlaceholderCard = memo(function CanvasChatPlaceholderCard({
   card,
   onViewInCanvas,
+  onDownload,
   className,
 }: {
   card: CanvasChatCardPayload
   onViewInCanvas?: () => void
+  onDownload?: () => void
   className?: string
 }) {
   const t = useT()
@@ -58,6 +60,10 @@ export const CanvasChatPlaceholderCard = memo(function CanvasChatPlaceholderCard
             <Zap className="h-3.5 w-3.5 shrink-0 text-amber-300/90" aria-hidden />
             {t("chat.canvasCard.viewInPanel")}
           </Button>
+          {onDownload && !streaming && <Button type="button" size="sm" variant="ghost" className="mt-3 h-8 gap-1.5 text-xs" onClick={onDownload}>
+            <Download className="h-3.5 w-3.5" aria-hidden />
+            {t("chat.canvasCard.download")}
+          </Button>}
         </div>
       </div>
     </div>

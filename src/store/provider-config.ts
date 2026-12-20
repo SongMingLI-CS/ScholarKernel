@@ -21,11 +21,22 @@ export function resetProviderDefaults(providerId: ProviderId): ProviderConfig {
 
 let settingsSyncTimer: ReturnType<typeof setTimeout> | null = null
 
-export function scheduleSettingsSync(patch: { theme?: ThemeMode; runtimeKeys?: Partial<RuntimeKeys> | null }) {
+type SettingsChange = { theme?: ThemeMode; runtimeKeys?: Partial<RuntimeKeys> | null }
+let pending: SettingsChange = {}
+
+export function cancelSettingsSync() {
+  if (settingsSyncTimer) clearTimeout(settingsSyncTimer)
+  settingsSyncTimer = null
+  pending = {}
+}
+
+export function scheduleSettingsSync(patch: SettingsChange) {
   if (typeof window === "undefined") return
   if (settingsSyncTimer) clearTimeout(settingsSyncTimer)
+  pending = { ...pending, ...patch }
   settingsSyncTimer = setTimeout(() => {
-    settingsSyncTimer = null
-    void patchSettings(patch).catch((e) => console.error("[cloud settings sync]", e))
+    const changes = pending
+    cancelSettingsSync()
+    void patchSettings(changes).catch(() => console.error("[cloud settings sync] not confirmed"))
   }, 400)
 }

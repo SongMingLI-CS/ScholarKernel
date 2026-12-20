@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { fetchConversation } from "@/lib/conversation-api"
-import { learningLaunchId, learningDraftFromMessages, learningDraftKey } from "@/lib/learning-studio"
+import { learningLaunchId, learningDraftFromMessages } from "@/lib/learning-studio"
 import { useAgentStore } from "@/store/useAgentStore"
 
 /** Mounted inside LoginGate: no private context is read before authentication. */
@@ -15,13 +15,19 @@ export function LearningStudioLaunch() {
     let cancelled = false
     async function openConversation() {
       try {
-        await useAgentStore.getState().actions.initializeCloud()
+        const initial = useAgentStore.getState()
+        if (initial.settings.behavior.localOnly) throw new Error("MemoryOnly")
+        await initial.actions.initializeCloud()
+        const current = () => !cancelled && !useAgentStore.getState().settings.behavior.localOnly &&
+          useAgentStore.getState().sessionGeneration === initial.sessionGeneration
+        if (!current()) return
+        const requestNo = useAgentStore.getState().conversations.requestNo
         const detail = await fetchConversation(id!)
-        if (cancelled) return
+        if (!current() || requestNo !== useAgentStore.getState().conversations.requestNo) return
         const draft = learningDraftFromMessages(detail.messages)
-        if (draft) sessionStorage.setItem(learningDraftKey(id!), draft)
         await useAgentStore.getState().actions.switchConversation(id!)
-        if (cancelled) return
+        if (!current() || useAgentStore.getState().conversations.loadedId !== id) return
+        if (draft) useAgentStore.getState().actions.setDraft("server:" + id, draft)
         const metadata = detail.messages.find(message => message.role === "system")?.metadata
         if (metadata && typeof metadata === "object" && !Array.isArray(metadata)) {
           const model = (metadata as Record<string, unknown>).learningStudioModel
@@ -30,7 +36,6 @@ export function LearningStudioLaunch() {
           }
         }
         useAgentStore.getState().actions.setActivePanel("chat")
-        window.dispatchEvent(new Event("sk:learning-draft"))
         setError(false)
       } catch { if (!cancelled) setError(true) }
     }

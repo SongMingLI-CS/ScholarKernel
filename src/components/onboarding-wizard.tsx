@@ -61,9 +61,9 @@ export const OnboardingWizard = memo(function OnboardingWizard({ children }: { c
       {children}
       <div className="fixed inset-0 z-[80]">
         <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" aria-hidden />
-        <div className="relative mx-auto flex min-h-dvh max-w-[720px] items-center px-4 py-8">
+        <div className="relative mx-auto flex h-dvh max-w-[720px] items-center px-3 py-3">
           <div
-            className="w-full overflow-hidden rounded-2xl border border-border/60 bg-background/95 shadow-2xl"
+            className="flex max-h-full w-full flex-col overflow-y-auto rounded-2xl border border-border/60 bg-background/95 shadow-2xl"
             role="dialog"
             aria-modal="true"
             aria-labelledby="sk-onboarding-title"
@@ -85,7 +85,7 @@ export const OnboardingWizard = memo(function OnboardingWizard({ children }: { c
               </Button>
             </div>
 
-            <div className="max-h-[70dvh] overflow-y-auto px-5 py-5 sk-scrollbar">
+            <div className="max-h-[70dvh] min-h-16 overflow-y-auto px-5 py-5 sk-scrollbar">
               {step === "welcome" ? (
                 <div className="space-y-4">
                   <p className="font-mono text-[13px] leading-relaxed text-foreground/90">
@@ -146,11 +146,11 @@ export const OnboardingWizard = memo(function OnboardingWizard({ children }: { c
               ) : null}
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-border/60 px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 px-5 py-4">
               <Button variant="ghost" className="font-mono text-[12px]" onClick={skipAll}>
                 跳过
               </Button>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {step === "welcome" ? (
                   <Button className="gap-2 font-mono" onClick={() => setStep("path")}>
                     开始 <ArrowRight className="h-4 w-4" />

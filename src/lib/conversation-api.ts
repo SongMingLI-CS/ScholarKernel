@@ -1,6 +1,6 @@
 import { apiFetch } from "@/lib/api-fetch"
 import type {
-  ConversationDetail,
+  ConversationDetail, CreateDocumentBody, PatchDocumentBody, ScholarDocument,
   ConversationSummary,
   CreateMessageBody,
   PaginatedConversations,
@@ -74,11 +74,24 @@ export async function upsertMessageContent(
   await appendMessage(conversationId, chatMessageToCreateBody(message))
 }
 
+export function fetchDocument(conversationId: string, docId: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(15_000)
+  return apiFetch<ScholarDocument>(`/api/conversations/${encodeURIComponent(conversationId)}/documents/${encodeURIComponent(docId)}`,
+    { cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+}
+
+export function listDocuments(conversationId: string, cursor?: string) {
+  const params = new URLSearchParams(cursor ? { cursor } : {})
+  return apiFetch<{ items: Omit<ScholarDocument, "content" | "createdAt">[]; nextCursor: string | null }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/documents?${params}`)
+}
+
 export async function createDocument(
   conversationId: string,
-  body: { title?: string; content?: string }
+  body: CreateDocumentBody
 ): Promise<import("@/lib/db-types").ScholarDocument> {
   return apiFetch(`/api/conversations/${conversationId}/documents`, {
+    signal: AbortSignal.timeout(15_000),
     method: "POST",
     body: JSON.stringify(body),
   })
@@ -87,9 +100,10 @@ export async function createDocument(
 export async function patchDocument(
   conversationId: string,
   docId: string,
-  patch: { title?: string; content?: string }
+  patch: PatchDocumentBody
 ): Promise<import("@/lib/db-types").ScholarDocument> {
   return apiFetch(`/api/conversations/${conversationId}/documents/${docId}`, {
+    signal: AbortSignal.timeout(15_000),
     method: "PATCH",
     body: JSON.stringify(patch),
   })

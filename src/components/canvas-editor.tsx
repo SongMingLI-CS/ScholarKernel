@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useCallback, useEffect, useRef } from "react"
+import { memo, useCallback, useEffect, useRef, useState } from "react"
 import { appPath } from "@/lib/app-path"
 import { BookOpen } from "lucide-react"
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table"
@@ -19,7 +19,7 @@ import {
   type AcademicReference,
 } from "@/lib/utils/citation-parser"
 import { cn } from "@/lib/utils"
-import { useAgentStore } from "@/store/useAgentStore"
+import { selectReferences, useAgentStore } from "@/store/useAgentStore"
 
 type CanvasEditorProps = {
   docId: string
@@ -40,12 +40,16 @@ const CanvasEditorInner = memo(function CanvasEditorInner({
   documentTitle,
   references,
 }: CanvasEditorProps) {
+  // The parent keys this editor by document. Parse the initial Markdown once.
+  // Local keystrokes already updated Tiptap, external changes sync below.
+  const [initialHtml] = useState(() => markdownToCanvasHtml(content))
   const externalSyncRef = useRef(false)
   const lastEmittedRef = useRef(content)
   const pushToast = useAgentStore((s) => s.actions.pushToast)
 
   const editor = useEditor(
     {
+      immediatelyRender: false,
       extensions: [
         StarterKit,
         Table.configure({ resizable: false }),
@@ -53,7 +57,7 @@ const CanvasEditorInner = memo(function CanvasEditorInner({
         TableHeader,
         TableCell,
       ],
-      content: markdownToCanvasHtml(content),
+      content: initialHtml,
       editorProps: {
         attributes: {
           class: CANVAS_EDITOR_PROSE_CLASS,
@@ -73,16 +77,19 @@ const CanvasEditorInner = memo(function CanvasEditorInner({
     if (!editor || editor.isDestroyed) return
     if (content === lastEmittedRef.current) return
     externalSyncRef.current = true
-    editor.commands.setContent(markdownToCanvasHtml(content), { emitUpdate: false })
-    lastEmittedRef.current = content
-    externalSyncRef.current = false
+    try {
+      editor.commands.setContent(markdownToCanvasHtml(content), { emitUpdate: false })
+      lastEmittedRef.current = content
+    } finally {
+      externalSyncRef.current = false
+    }
   }, [content, editor])
 
   const gatherReferences = useCallback((): AcademicReference[] => {
     if (references?.length) return references
     const fromMd = extractReferencesFromMarkdown(content)
     if (fromMd.length) return fromMd
-    return useAgentStore.getState().chat.attachedReferences
+    return selectReferences(useAgentStore.getState())
   }, [content, references])
 
   const onExportBibTeX = useCallback(() => {
@@ -107,7 +114,7 @@ const CanvasEditorInner = memo(function CanvasEditorInner({
   return (
     <div className={cn("flex min-h-0 min-w-0 flex-col", className)}>
       <div className="mb-3 flex shrink-0 items-center justify-end gap-2 border-b border-border/40 pb-2">
-        {process.env.NEXT_PUBLIC_COLLAB_URL && <a className="mr-auto text-xs underline" href={appPath("/") + "?canvas=" + encodeURIComponent(docId)}>协同编辑</a>}
+        {process.env.NEXT_PUBLIC_COLLAB_URL && !docId.startsWith("local-") && <a className="mr-auto text-xs underline" href={appPath("/") + "?canvas=" + encodeURIComponent(docId)}>协同编辑</a>}
         <Button
           type="button"
           variant="outline"

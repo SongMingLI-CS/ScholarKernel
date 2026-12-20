@@ -1,5 +1,7 @@
 "use client"
 
+import { browserOperationId } from "@/lib/browser-uuid"
+
 import { memo, useCallback, useMemo, useRef, useState } from "react"
 import { BookOpen, Download, Flame, Gauge, Import, LayoutGrid, Moon, Settings, ShieldAlert, SlidersHorizontal, Sun, Trash2, Workflow } from "lucide-react"
 
@@ -10,14 +12,13 @@ import { useT } from "@/lib/locales"
 import { cn } from "@/lib/utils"
 import { decryptString, encryptString, type StoredCipherV1 } from "@/lib/crypto"
 import {
-  appendMessage,
-  createConversation,
   fetchConversation,
   fetchConversations,
-  patchConversation,
 } from "@/lib/conversation-api"
-import { buildConversationBackupPayload, parseConversationBackupPayload } from "@/lib/conversation-backup"
-import { chatMessageToCreateBody, prismaMessageToChat } from "@/lib/db-types"
+import { apiFetch } from "@/lib/api-fetch"
+import { useLibrary } from "@/store/library"
+import { backupPreview, importEntry, buildConversationBackupPayload, parseConversationBackupPayload } from "@/lib/conversation-backup"
+import { prismaMessageToChat } from "@/lib/db-types"
 import { useAgentStore, type AgentSettings, type ProviderConfig } from "@/store/useAgentStore"
 
 type ExportPayloadV1 = {
@@ -135,21 +136,24 @@ export const SettingsPanel = memo(function SettingsPanel() {
       pushToast({ messageKey: "settings.export.missingPass", variant: "error", ttlMs: 4200 })
       return
     }
+    const session = useAgentStore.getState().sessionGeneration
+    const unchanged = () => useAgentStore.getState().sessionGeneration === session
     setBusy("conv-export")
     try {
       const list = await fetchConversations()
-      const entries = await Promise.all(
-        list.map(async (c) => {
-          const detail = await fetchConversation(c.id)
-          return {
-            title: c.title,
-            isPinned: c.isPinned,
-            messages: detail.messages.map((m) => prismaMessageToChat(m)),
-          }
+      const entries = []
+      for (const c of list) {
+        if (!unchanged()) return
+        const detail = await fetchConversation(c.id)
+        entries.push({
+          title: c.title,
+          isPinned: c.isPinned,
+          messages: detail.messages.map((m) => prismaMessageToChat(m)),
         })
-      )
+      }
       const payload = buildConversationBackupPayload(entries)
       const cipher = await encryptString(pass, JSON.stringify(payload))
+      if (!unchanged()) return
       const out: ConversationBackupFileV1 = { v: 1, kind: "sk-conversations", cipher }
       const blob = new Blob([JSON.stringify(out)], { type: "application/json;charset=utf-8" })
       const url = URL.createObjectURL(blob)
@@ -181,6 +185,12 @@ export const SettingsPanel = memo(function SettingsPanel() {
         pushToast({ messageKey: "settings.import.missingPass", variant: "error", ttlMs: 4200 })
         return
       }
+      const { actorId, sessionGeneration } = useAgentStore.getState()
+      const unchanged = () => {
+        const current = useAgentStore.getState()
+        return !!actorId && current.actorId === actorId && current.sessionGeneration === sessionGeneration &&
+          !current.settings.behavior.localOnly
+      }
       setBusy("conv-import")
       try {
         const raw = safeParseJson(await file.text())
@@ -189,17 +199,34 @@ export const SettingsPanel = memo(function SettingsPanel() {
         }
         const cipher = raw.cipher as StoredCipherV1
         const plaintext = await decryptString(pass, cipher)
-        const payload = parseConversationBackupPayload(safeParseJson(plaintext))
+        const decoded = safeParseJson(plaintext)
+        const payload = parseConversationBackupPayload(decoded)
         if (!payload) throw new Error("InvalidBackupPayload")
-        for (const entry of payload.conversations) {
-          const created = await createConversation()
-          if (entry.title !== "新对话" || entry.isPinned) {
-            await patchConversation(created.id, { title: entry.title, isPinned: entry.isPinned })
+        const preview = backupPreview(decoded, payload)
+        if (preview.skipped) throw new Error(`有 ${preview.skipped} 项会话、消息或来源无效，已停止导入。${preview.messages} 条消息可解析。`)
+        if (!unchanged()) throw new Error("请先确认登录身份并退出本机模式。恢复操作会写入服务器。")
+        if (!window.confirm(`将向服务器恢复 ${preview.conversations} 个新会话，共 ${preview.messages} 条消息。V1 备份不含画布文稿和共享权限。是否继续？`)) return
+        const bytes = new TextEncoder().encode(plaintext)
+        const identity = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("")
+        if (!unchanged()) return
+        const key = "sk:restore:" + actorId + ":" + identity
+        const batch = sessionStorage.getItem(key) || browserOperationId()
+        sessionStorage.setItem(key, batch)
+        let completed = 0
+        try {
+          for (const [index, entry] of payload.conversations.entries()) {
+            if (!unchanged()) return
+            await apiFetch("/api/conversations/import", {
+              method: "POST", body: JSON.stringify({ ...importEntry(entry, batch, index), expectedActor: actorId }),
+            })
+            if (!unchanged()) return
+            completed++
           }
-          for (const msg of entry.messages) {
-            await appendMessage(created.id, chatMessageToCreateBody(msg))
-          }
+        } catch {
+          if (!unchanged()) return
+          throw new Error(`已确认 ${completed}/${preview.conversations} 项。请在此标签页重新选择同一文件继续。`)
         }
+        sessionStorage.removeItem(key)
         await fetchConversationsList()
         pushToast({ messageKey: "settings.conversations.backup.restored", variant: "success" })
       } catch (e) {
@@ -532,7 +559,12 @@ export const SettingsPanel = memo(function SettingsPanel() {
                       <input
                         type="checkbox"
                         checked={!!settings.behavior.localOnly}
-                        onChange={(e) => patchBehavior({ localOnly: e.target.checked })}
+                        onChange={e => {
+                          if (useAgentStore.getState().actions.hasDrafts() &&
+                            !window.confirm(settings.lang === "zh" ? "部分文稿未确认或仅在内存。请先下载，仍要切换吗？" : "Some drafts are unconfirmed or memory only. Download first. Switch now?")) return
+                          useLibrary.getState().clear()
+                          patchBehavior({ localOnly: e.target.checked })
+                        }}
                         onBlur={notifySaved}
                         className="h-5 w-5 accent-sidebar-primary"
                       />
@@ -734,6 +766,7 @@ export const SettingsPanel = memo(function SettingsPanel() {
                   </div>
                   <div className="mt-2 text-xs text-muted-foreground">{t("settings.conversations.backup.hint")}</div>
                   <input
+                    data-testid="conversation-import"
                     ref={convFileRef}
                     type="file"
                     accept="application/json"
@@ -742,7 +775,7 @@ export const SettingsPanel = memo(function SettingsPanel() {
                   />
                   <div className="mt-3">
                     <input
-                      value={convBackupPass}
+                      data-testid="conversation-backup-pass" value={convBackupPass}
                       onChange={(e) => setConvBackupPass(e.target.value)}
                       type="password"
                       placeholder={t("settings.export.passPlaceholder")}
@@ -758,7 +791,7 @@ export const SettingsPanel = memo(function SettingsPanel() {
                           label: t("settings.conversations.backup.export"),
                           panel: (
                             <Button
-                              onClick={() => void onExportConversations()}
+                              data-testid="conversation-export" onClick={() => void onExportConversations()}
                               className="gap-2"
                               disabled={busy !== "idle"}
                             >

@@ -1,4 +1,3 @@
-
 import { appPath } from "@/lib/app-path"
 export const MAX_BROWSER_FILE_BYTES = 2 * 1024 * 1024
 
@@ -69,7 +68,7 @@ async function parseLayoutAwareUpload(file: File): Promise<string> {
   return data.text
 }
 
-export async function readBrowserFileAsText(file: File, maxBytes = MAX_BROWSER_FILE_BYTES): Promise<string> {
+export async function readBrowserFileAsText(file: File, maxBytes = MAX_BROWSER_FILE_BYTES, localOnly = false): Promise<string> {
   if (file.size > maxBytes) {
     throw new Error(`FileTooLarge:${file.size}`)
   }
@@ -77,6 +76,7 @@ export async function readBrowserFileAsText(file: File, maxBytes = MAX_BROWSER_F
     throw new Error("UnsupportedFileType")
   }
   if (isLayoutAwareUpload(file.name)) {
+    if (localOnly) throw new Error("LocalTextOnly")
     return await parseLayoutAwareUpload(file)
   }
   return await file.text()

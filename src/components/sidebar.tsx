@@ -238,6 +238,8 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
   const currentConversationId = useAgentStore((s) => s.conversations.currentId)
   const conversationsLoading = useAgentStore((s) => s.conversations.loading)
   const cloudReady = useAgentStore((s) => s.conversations.cloudReady)
+  const metricsEnabled = useAgentStore(s => !s.settings.behavior.localOnly && !!s.actorId)
+  const generation = useAgentStore(s => s.sessionGeneration)
   const runtimeKeys = useAgentStore((s) => s.runtimeKeys)
   const {
     initializeCloud,
@@ -266,10 +268,10 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
 
   useEffect(() => {
     const c = searchParams.get("c")
-    if (cloudReady && c && c !== currentConversationId) {
+    if (cloudReady && c && c !== useAgentStore.getState().conversations.currentId && !useAgentStore.getState().settings.behavior.localOnly) {
       void switchConversation(c)
     }
-  }, [cloudReady, searchParams, currentConversationId, switchConversation])
+  }, [cloudReady, searchParams, switchConversation])
 
   useEffect(() => {
     if (!quickStartOpen) return
@@ -298,11 +300,22 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
 
   const handleNewConversation = useCallback(async () => {
     if (creating) return
+    const st = useAgentStore.getState()
+    if (st.settings.behavior.localOnly) {
+      if (!st.actions.hasDrafts() || window.confirm("开始新草稿会清除本机对话。已下载需要保留的内容吗？")) {
+        void st.actions.clearCurrentConversation()
+        goPanel("chat")
+      }
+      return
+    }
     setCreating(true)
     try {
       const conv = await createConversation()
+      if (useAgentStore.getState().conversations.loadedId !== conv.id) return
       goPanel("chat")
       router.push(`/?c=${conv.id}`)
+    } catch {
+      if (useAgentStore.getState().conversations.phase === "idle") useAgentStore.getState().actions.pushToast({ messageKey: "sidebar.toast.createConversationFailed", variant: "error" })
     } finally {
       setCreating(false)
     }
@@ -310,6 +323,7 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && e.shiftKey) {
         e.preventDefault()
         searchInputRef.current?.focus()
@@ -327,7 +341,13 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
 
   const handleSelectConversation = useCallback(
     (id: string) => {
+      const st = useAgentStore.getState()
+      if (st.settings.behavior.localOnly) {
+        if (!window.confirm("此会话保存在服务器。请先下载需要保留的本机草稿。切换至服务器会话吗？")) return
+        st.actions.patchBehaviorSettings({ localOnly: false })
+      }
       goPanel("chat")
+      void st.actions.switchConversation(id)
       router.push(`/?c=${id}`)
     },
     [goPanel, router]
@@ -481,16 +501,12 @@ export const Sidebar = memo(function Sidebar({ onNavigate }: { onNavigate?: () =
         })}
       </nav>
 
-      <section className="mt-2">
-        <div className="mb-2 flex items-center justify-between">
-          <div className="font-mono text-[10px] font-semibold tracking-wider text-muted-foreground">{t("sidebar.cloudMetrics.title")}</div>
-          <span className="inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 sk-conn-dot" aria-hidden />
-            {t("sidebar.cloudMetrics.live")}
-          </span>
+      {metricsEnabled && <section className="mt-2">
+        <div className="mb-2 font-mono text-[10px] font-semibold tracking-wider text-muted-foreground">
+          {t("sidebar.cloudMetrics.title")}
         </div>
-        <CloudMetrics />
-      </section>
+        <CloudMetrics key={generation} />
+      </section>}
 
       <footer className="mt-auto space-y-3">
         <div

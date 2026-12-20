@@ -637,3 +637,42 @@ html.sk-compact body {
 .sk-md-root :not(pre) > code {
   white-space: pre-wrap;
 }
+
+/* Size controls against their own pane. A wide viewport can still have a
+   narrow composer when the canvas or workflow is visible. */
+.sk-workspace-header { container: workspace-header / inline-size; }
+.sk-action-trigger { display: none; }
+.sk-action-list [role="tab"], .sk-action-list button { min-height: 44px; font-size: 13px; }
+.sk-action-list [role="tabpanel"] > div { display: grid; grid-template-columns: minmax(0,1fr); }
+.sk-action-list [role="tabpanel"] button { justify-content: flex-start; }
+@container workspace-header (width < 720px) {
+  .sk-inline-actions, .sk-stream-badge { display: none; }
+  .sk-action-trigger { display: inline-flex; }
+  .sk-chat-heading { padding: 4px 8px; }
+}
+.sk-composer { container: composer / inline-size; }
+@container composer (width < 600px) {
+  .sk-compose-row { gap: 6px; }
+  .sk-compose-field { order: -1; flex: 0 0 100%; }
+  .sk-hotkeys { display: none; }
+  .sk-compose-row > button[title] { width: 44px; padding: 0; }
+  .sk-prompts > span { display: none; }
+  .sk-composer > div { padding-block: 6px 0; }
+}
+@container composer (width < 325px) {
+  .sk-compose-row { column-gap: 4px; }
+  .sk-send { width: 44px; padding-inline: 0; }
+  .sk-send > span { display: none; }
+  .sk-compose-row > span { flex: 1 1 0; }
+}
+@container composer (width < 270px) {
+  .sk-compose-row > button[title] { width: 36px; }
+}
+@media (max-height: 520px) {
+  .sk-chat-heading { padding-block: 2px; }
+  .sk-inline-actions, .sk-stream-badge, .sk-stream-stats, .sk-hotkeys, .sk-prompts { display: none; }
+  .sk-action-trigger { display: inline-flex; }
+  .sk-composer { padding-bottom: max(4px,env(safe-area-inset-bottom)); }
+  .sk-composer > div { padding-block: 4px 0; }
+  .sk-compose-field > div { padding-block: 4px; }
+}

@@ -16,7 +16,6 @@ import ReactFlow, {
 import "reactflow/dist/style.css"
 
 import { ComponentSandbox } from "@/components/component-sandbox"
-import { HumanInterventionPanel } from "@/components/human-intervention-panel"
 import { WelcomeEmptyState } from "@/components/welcome-empty-state"
 import { t as tGlobal } from "@/lib/locales"
 import { findPeerReviewGroups, peerReviewGroupToFlowLayout } from "@/lib/agent/topology-layout"
@@ -100,10 +99,8 @@ function extractProgress(meta: WorkflowNode["metadata"] | undefined): { ratio: n
   return null
 }
 
-function IndustrialNode({ data, id }: NodeProps<ProviderNodeData | WorkflowNodeData>) {
+function IndustrialNode({ data }: NodeProps<ProviderNodeData | WorkflowNodeData>) {
   const streaming = useAgentStore((s) => s.inference.streaming?.active)
-  const interventionNodeId = useAgentStore((s) => s.intervention.pendingNodeId)
-  const interventionReason = useAgentStore((s) => s.intervention.reason)
   const isWorkflow = "provider" in data
   const energize = Boolean((isWorkflow ? Boolean((data as WorkflowNodeData).active) : streaming) && data.status === "running")
   const wf = isWorkflow ? (data as WorkflowNodeData) : null
@@ -122,8 +119,6 @@ function IndustrialNode({ data, id }: NodeProps<ProviderNodeData | WorkflowNodeD
   const personaDraft = personaId ? streamDrafts[personaId] : undefined
   const personaStatus = personaId ? streamStatusLines[personaId] : undefined
   const streamStyle = personaId ? peerReviewStreamStyle(personaId) : null
-  const showIntervention =
-    isWorkflow && nodeStatus === "pending_approval" && interventionNodeId === id && interventionReason
 
   return (
     <div
@@ -134,7 +129,6 @@ function IndustrialNode({ data, id }: NodeProps<ProviderNodeData | WorkflowNodeD
         energize && "sk-node-energy"
       )}
     >
-      {showIntervention ? <HumanInterventionPanel nodeId={id} reason={interventionReason} /> : null}
       <Handle type="target" position={Position.Left} className="!opacity-0 !border-0 !bg-transparent" />
       <Handle type="source" position={Position.Right} className="!opacity-0 !border-0 !bg-transparent" />
 

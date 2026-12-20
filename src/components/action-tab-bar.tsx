@@ -2,6 +2,7 @@
 
 import { memo, useState, type ReactNode } from "react"
 
+import { WorkspaceDialog } from "./workspace-dialog"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -26,6 +27,8 @@ type ActionTabBarProps = {
   defaultGroupId?: string
   className?: string
   size?: "sm" | "xs"
+  compactLabel?: string
+  closeLabel?: string
   /** 仅一个分组时隐藏顶部分类 Tab */
   hideGroupTabsWhenSingle?: boolean
 }
@@ -35,8 +38,11 @@ export const ActionTabBar = memo(function ActionTabBar({
   defaultGroupId,
   className,
   size = "sm",
+  compactLabel,
+  closeLabel,
   hideGroupTabsWhenSingle = true,
 }: ActionTabBarProps) {
+  const [open, setOpen] = useState(false)
   const [activeGroupId, setActiveGroupId] = useState(defaultGroupId ?? groups[0]?.id ?? "")
   const activeGroup = groups.find((g) => g.id === activeGroupId) ?? groups[0]
   const showGroupTabs = !(hideGroupTabsWhenSingle && groups.length <= 1)
@@ -48,8 +54,8 @@ export const ActionTabBar = memo(function ActionTabBar({
 
   if (!activeGroup) return null
 
-  return (
-    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
+  const actions = (
+    <div className={cn("flex min-w-0 flex-col gap-1.5", open ? "sk-action-list" : className)}>
       {showGroupTabs ? (
         <div
           className="inline-flex w-fit max-w-full overflow-x-auto sk-scrollbar rounded-sm border border-border/60 bg-background/30 p-0.5"
@@ -91,7 +97,7 @@ export const ActionTabBar = memo(function ActionTabBar({
                   btnClass,
                   item.active && "border-sidebar-primary/45 bg-sidebar-primary/10 text-foreground"
                 )}
-                onClick={item.onClick}
+                onClick={() => { if (open) setOpen(false); item.onClick?.() }}
                 disabled={item.disabled}
               >
                 {item.icon}
@@ -102,5 +108,26 @@ export const ActionTabBar = memo(function ActionTabBar({
         )}
       </div>
     </div>
+  )
+  if (!compactLabel) return actions
+  return (
+    <>
+      <Button variant="outline" type="button" aria-haspopup="dialog" aria-expanded={open}
+        className="sk-action-trigger h-11" onClick={() => setOpen(true)}>
+        {compactLabel}
+      </Button>
+      {open ? (
+        <WorkspaceDialog label={compactLabel} onDismiss={() => setOpen(false)}
+          className="m-auto max-h-[90dvh] w-[min(92vw,26rem)] overflow-auto rounded-xl border bg-background text-foreground shadow-xl backdrop:bg-black/60">
+          <div className="space-y-3 p-4">
+            <div className="flex items-center justify-between">
+              <strong>{compactLabel}</strong>
+              <Button type="button" className="h-11" variant="outline" onClick={() => setOpen(false)}>{closeLabel}</Button>
+            </div>
+            {actions}
+          </div>
+        </WorkspaceDialog>
+      ) : <div className="sk-inline-actions">{actions}</div>}
+    </>
   )
 })

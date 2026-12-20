@@ -1,6 +1,9 @@
 "use client"
 
+import { useAgentStore } from "@/store/useAgentStore"
 import { appPath } from "@/lib/app-path"
+import { requestAccountErasure } from "@/lib/auth/erase-client"
+import { notifySessionExpired } from "@/lib/api-fetch"
 
 import { createContext, memo, useCallback, useContext, useEffect, useState } from "react"
 import { signIn } from "next-auth/react"
@@ -16,11 +19,15 @@ type SessionInfo = { authEnabled: boolean; authenticated: boolean; multiUser: bo
 export function LogoutButton() {
   const enabled = useContext(SignedIn)
   const [error, setError] = useState(false)
+  const [erasing, setErasing] = useState(false)
   if (enabled === "open") return null
   async function logout() {
+    if (useAgentStore.getState().actions.hasDrafts() && !window.confirm("还有未保存的草稿，请先下载。仍要退出吗？")) return
     try {
       const response = await fetch(appPath("/api/auth/logout"), { method: "POST" })
       if (!response.ok) throw new Error()
+      useAgentStore.getState().actions.clearSession()
+      window.dispatchEvent(new Event("sk:session-clear"))
       window.location.replace(appPath("/login"))
     } catch {
       setError(true)
@@ -30,14 +37,22 @@ export function LogoutButton() {
     <div className="space-y-1">
     {enabled === "multi" && <div className="flex justify-between px-2 text-xs text-muted-foreground">
       <a href={appPath("/api/account/export")} download>导出账户数据</a>
-      <button onClick={async () => {
-        if (window.prompt("将永久删除账户和文稿。输入 DELETE 确认") !== "DELETE") return
-        const res = await fetch(appPath("/api/account"), { method: "DELETE", headers: { "X-Confirm-Erasure": "delete" } })
-        if (res.ok) window.location.replace(appPath("/login"))
-        else window.alert("无法删除账户，请先处理活跃任务和组织所有权。")
-      }}>删除账户</button>
+      <button disabled={erasing} onClick={async () => {
+        if (erasing || window.prompt("将永久删除账户、文稿和未保存的草稿。有待核对付款时将暂停充值。输入 DELETE 确认") !== "DELETE") return
+        setErasing(true)
+        const result = await requestAccountErasure()
+        if (result.message) window.alert(result.message)
+        if (result.status === "erased") {
+          useAgentStore.getState().actions.clearSession()
+          window.dispatchEvent(new Event("sk:session-clear"))
+          window.location.replace(appPath("/login"))
+          return
+        }
+        if (result.status === "expired") notifySessionExpired()
+        setErasing(false)
+      }}>{erasing ? "正在删除…" : "删除账户"}</button>
     </div>}
-    <Button variant="ghost" className="w-full" onClick={logout}>
+    <Button variant="ghost" className="w-full" disabled={erasing} onClick={logout}>
       <LogOut className="size-4" />{error ? "退出失败，重试" : "退出登录"}
     </Button>
     </div>
@@ -82,6 +97,8 @@ export const LoginGate = memo(function LoginGate({ children }: { children: React
 
   useEffect(() => {
     const onExpired = () => {
+      useAgentStore.getState().actions.clearSession()
+      setSession({ status: "loading" })
       void refreshSession()
     }
     window.addEventListener("sk:session-expired", onExpired)
@@ -121,7 +138,7 @@ export const LoginGate = memo(function LoginGate({ children }: { children: React
 
   if (session.status === "loading") {
     return (
-      <div className="flex h-screen w-full items-center justify-center bg-background font-mono text-sm text-muted-foreground">
+      <div className="flex h-dvh w-full items-center justify-center bg-background font-mono text-sm text-muted-foreground">
         验证会话…
       </div>
     )
@@ -129,7 +146,7 @@ export const LoginGate = memo(function LoginGate({ children }: { children: React
 
   if (session.status === "error") {
     return (
-      <div className="flex h-screen w-full items-center justify-center bg-background px-4">
+      <div className="flex h-dvh w-full items-center justify-center bg-background px-4">
         <div className="max-w-md rounded-sm border border-dashed border-border/70 p-6 text-center">
           <div className="font-mono text-sm text-rose-300">无法验证登录状态：{session.message}</div>
           <Button className="mt-4" variant="outline" onClick={() => void refreshSession()}>
@@ -141,7 +158,7 @@ export const LoginGate = memo(function LoginGate({ children }: { children: React
   }
 
   if (session.status === "locked") {
-    const inputClass = "mt-1.5 w-full rounded-md border border-border bg-background px-3 py-2.5 text-sm outline-none focus:border-sidebar-primary"
+    const inputClass = "mt-1.5 w-full rounded-md border border-border bg-background px-3 py-2.5 text-[16px] outline-none focus:border-sidebar-primary"
     return (
       <main className="flex h-dvh items-center justify-center overflow-y-auto bg-background px-5 text-foreground">
         <div className="my-auto w-full max-w-sm space-y-5 rounded-xl border border-border bg-card p-7 shadow-lg">
@@ -164,7 +181,7 @@ export const LoginGate = memo(function LoginGate({ children }: { children: React
             {registering && <p className="text-xs leading-5 text-muted-foreground">至少 12 个字符，包含字母和数字，最多 72 个 UTF-8 字节。</p>}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-            <Button className="w-full" type="submit" disabled={busy || !password.trim()}>
+            <Button className="h-11 w-full" type="submit" disabled={busy || !password.trim()}>
               {busy ? "提交中…" : registering ? "创建账号" : "登录"}
             </Button>
           </form>

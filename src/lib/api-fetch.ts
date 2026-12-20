@@ -1,6 +1,13 @@
-
+import { retryAfterMs } from "@/lib/retry-after"
 import { appPath } from "@/lib/app-path"
 /** 浏览器端 API 请求封装：统一 JSON 解析与 401 会话过期通知 */
+export class ApiResponseError extends Error {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly version?: number, readonly retryAfterMs?: number) {
+    super(message)
+    this.name = "ApiResponseError"
+  }
+}
+
 export class ApiUnauthorizedError extends Error {
   readonly status = 401
 
@@ -97,8 +104,11 @@ export async function apiFetch<T>(input: RequestInfo, init?: RequestInit): Promi
   }
 
   if (!res.ok) {
-    const err = (await res.json().catch(() => null)) as { error?: string } | null
-    throw new Error(err?.error ?? `HTTP ${res.status}`)
+    const err = await res.json().catch(() => null)
+    const code = typeof err?.code === "string" && /^[A-Z_]{1,60}$/.test(err.code) ? err.code : undefined
+    throw new ApiResponseError(res.status, typeof err?.error === "string" ? err.error : `HTTP ${res.status}`,
+      code, Number.isSafeInteger(err?.version) ? err.version : undefined,
+      retryAfterMs(res.headers))
   }
 
   if (res.status === 204) return undefined as T
