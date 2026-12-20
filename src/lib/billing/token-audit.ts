@@ -3,9 +3,9 @@ import type { Prisma } from "../../../generated/prisma/client"
 
 import { withPersonalOrganization } from "@/lib/auth/tenant"
 
-import { calculateTokenCost, calculateTokenCostMicroUsd, DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
+import { calculateTokenCost, calculateTokenCostMicroUsd, DEFAULT_FREE_TOKEN_QUOTA, quoteModel } from "./token-pricing"
 import { debitLateJobUsage, lockBillingAccount } from "./ledger"
-import { UsageAccountingError, type RecordTokenUsageInput } from "./token-usage-bridge"
+import { UsageAccountingError, measureUsage, type RecordTokenUsageInput } from "./token-usage-bridge"
 
 export type { RecordTokenUsageInput } from "./token-usage-bridge"
 export { extractUsageCounts } from "./token-usage-bridge"
@@ -26,16 +26,31 @@ export async function recordTokenUsage(input: RecordTokenUsageInput): Promise<vo
   const inputTokens = normalize(input.inputTokens)
   const outputTokens = normalize(input.outputTokens)
   const totalTokens = inputTokens + outputTokens
-  if (totalTokens <= 0) return
-
-  const calculatedCost = calculateTokenCost(input.modelUsed, inputTokens, outputTokens)
-  const calculatedCostMicroUsd = calculateTokenCostMicroUsd(input.modelUsed, inputTokens, outputTokens)
+  if (totalTokens <= 0 && !input.callId) return
+  const measurement = input.measurement ?? measureUsage(input).measurement
+  const price = quoteModel(input.modelUsed)
+  const confirmed = (measurement === "reported" || measurement === "derived") && price.approved
+  const estimate = calculateTokenCostMicroUsd(input.modelUsed, inputTokens, outputTokens)
+  // An estimate may be displayed. It must not become a new unapproved charge in the settlement sum.
+  const charge = confirmed || input.legacySettlement
+  const calculatedCost = charge ? calculateTokenCost(input.modelUsed, inputTokens, outputTokens) : 0
+  const calculatedCostMicroUsd = charge ? estimate : 0n
+  const estimatedCostMicroUsd = confirmed || measurement === "missing" || measurement === "invalid" ? null : estimate
 
   await withPersonalOrganization(input.userId, async tx => {
     if (input.idempotencyKey) await lockBillingAccount(tx, input.userId)
     else await ensureUserBillingInTx(tx, input.userId)
 
+    if (input.callId) {
+      const call = await tx.providerCall.findFirst({
+        where: { id: input.callId, userId: input.userId, jobId: input.jobId ?? null, executionAttempt: input.executionAttempt ?? null },
+        select: { model: true },
+      })
+      if (!call || call.model !== input.modelUsed) throw new Error("UsageCallMismatch")
+    }
     const data = {
+      callId: input.callId ?? null, measurement, outcome: input.outcome ?? null,
+      priceVersion: price.priceVersion, priceSource: price.source, canonicalModel: price.canonical, estimatedCostMicroUsd,
       userId: input.userId, jobId: input.jobId ?? null, executionAttempt: input.executionAttempt ?? null,
       idempotencyKey: input.idempotencyKey ?? null, modelUsed: input.modelUsed, inputTokens, outputTokens,
       calculatedCost, calculatedCostMicroUsd, ttftMs: input.ttftMs ?? null,
@@ -45,7 +60,9 @@ export async function recordTokenUsage(input: RecordTokenUsageInput): Promise<vo
       if (!inserted.count) {
         const prior = await tx.tokenAuditLog.findUniqueOrThrow({ where: { idempotencyKey: input.idempotencyKey } })
         if (prior.userId !== data.userId || prior.jobId !== data.jobId || prior.executionAttempt !== data.executionAttempt ||
-            prior.modelUsed !== data.modelUsed || prior.inputTokens !== inputTokens || prior.outputTokens !== outputTokens) {
+            prior.modelUsed !== data.modelUsed || (prior.callId ?? null) !== data.callId ||
+            (prior.measurement != null && prior.measurement !== measurement) || (prior.outcome ?? null) !== data.outcome ||
+            prior.inputTokens !== inputTokens || prior.outputTokens !== outputTokens) {
           throw new Error("UsageIdempotencyConflict")
         }
         return

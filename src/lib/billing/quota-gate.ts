@@ -8,7 +8,13 @@ import { QuotaExceededError } from "./quota-error"
 export { QuotaExceededError }
 
 export async function getBillingSnapshot(userId: string) {
-  const billing = await ensureUserBilling(userId)
+  return billingSnapshot(await ensureUserBilling(userId))
+}
+
+export type BillingFields = Pick<Awaited<ReturnType<typeof ensureUserBilling>>,
+  "tokenQuota" | "tokenUsed" | "totalSpent" | "balanceMicroUsd" | "heldMicroUsd" | "planTier" | "billingMode" | "cycleResetAt">
+
+export function billingSnapshot(billing: BillingFields) {
   const remaining = Math.max(0, billing.tokenQuota - billing.tokenUsed)
   const usagePercent =
     billing.tokenQuota > 0 ? Math.min(100, Math.round((billing.tokenUsed / billing.tokenQuota) * 100)) : 100

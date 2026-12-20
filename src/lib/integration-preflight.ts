@@ -1,6 +1,7 @@
 import { telemetryConfig } from "./ops/telemetry-config"
 import { withAppPath } from "./app-path"
 import { authMode } from "./auth/config"
+import { approvedModelRoute } from "./billing/token-pricing"
 import { modelRoutes } from "./llm/route-config"
 
 export const integrations = [
@@ -17,6 +18,14 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
   const value = (name: string) => env[name]?.trim() || ""
   const any = (...keys: string[]) => keys.some(key => value(key))
   const services = {} as Record<Integration, Check>
+  const approvals = {
+    hostedCharges: env.SCHOLAR_HOSTED_CHARGES_APPROVED === "1",
+    checkout: env.SCHOLAR_CHECKOUT_APPROVED === "1",
+    projectFileHosting: env.PROJECT_FILE_HOSTING !== "0",
+  }
+  function validateSwitch(name: string, reject: (reason: string) => void) {
+    if (env[name] && !["0", "1"].includes(env[name])) reject("invalid:" + name)
+  }
 
   function check(name: Integration, enabled: boolean, keys: string[], idle: Status = "disabled") {
     const must = required.includes(name)
@@ -58,8 +67,10 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
   }
 
   const stripeKeys = ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_TOPUP_PRICE_ID", "STRIPE_TOPUP_USD_CENTS", "STRIPE_APP_ORIGIN"]
-  const stripe = check("stripe", any(...stripeKeys), stripeKeys)
-  if (any(...stripeKeys)) {
+  const hasStripe = approvals.checkout || any(...stripeKeys)
+  const stripe = check("stripe", hasStripe, stripeKeys)
+  validateSwitch("SCHOLAR_CHECKOUT_APPROVED", stripe)
+  if (hasStripe) {
     if (env.SCHOLAR_HOSTED_MODE !== "1") stripe("requires:SCHOLAR_HOSTED_MODE=1")
     const origin = endpoint("STRIPE_APP_ORIGIN", stripe)
     if (origin && (origin.pathname !== "/" || origin.search)) stripe("invalid-origin:STRIPE_APP_ORIGIN")
@@ -68,7 +79,8 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
   }
 
   const credentials = ["S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"]
-  const storage = check("s3", any("S3_BUCKET", "S3_ENDPOINT", ...credentials), ["S3_BUCKET"])
+  const storage = check("s3", env.PROJECT_FILE_HOSTING === "1" || any("S3_BUCKET", "S3_ENDPOINT", ...credentials), ["S3_BUCKET"])
+  validateSwitch("PROJECT_FILE_HOSTING", storage)
   endpoint("S3_ENDPOINT", storage)
   if (any(...credentials) && !credentials.every(key => value(key))) storage("incomplete:S3_ACCESS_KEY_ID+S3_SECRET_ACCESS_KEY")
   if (value("S3_BUCKET") && !value("S3_ENDPOINT") && (!value("S3_REGION") || value("S3_REGION") === "auto")) {
@@ -124,8 +136,10 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
   const providers = ["OPENAI", "ANTHROPIC", "GOOGLE", "DEEPSEEK"]
   const hasKey = (prefix: string) => any(prefix + "_API_KEY") || (prefix === "GOOGLE" && any("GEMINI_API_KEY"))
   const primary = providers.some(hasKey)
-  const configured = primary || providers.some(prefix => any(prefix + "_API_KEYS")) || !!env.LLM_MODEL_ROUTES
+  const configured = approvals.hostedCharges || primary || providers.some(prefix => any(prefix + "_API_KEYS")) || !!env.LLM_MODEL_ROUTES
   const models = check("models", configured, [], "fallback")
+  validateSwitch("SCHOLAR_HOSTED_CHARGES_APPROVED", models)
+  if (approvals.hostedCharges && env.SCHOLAR_HOSTED_MODE !== "1") models("requires:SCHOLAR_HOSTED_MODE=1")
   if (!primary && (configured || env.SCHOLAR_HOSTED_MODE === "1")) models("missing:primary-model-key")
   if (env.LLM_MODEL_ROUTES) {
     try {
@@ -135,7 +149,10 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
           models("unknown-role:LLM_MODEL_ROUTES")
         }
         for (const target of targets) {
-          const prefix = target.providerId === "deepseek_openai_compat" ? "DEEPSEEK" : target.providerId.toUpperCase()
+          if (approvals.hostedCharges && !approvedModelRoute(target.providerId, target.model)) {
+          models("unapproved-price:LLM_MODEL_ROUTES")
+        }
+        const prefix = target.providerId === "deepseek_openai_compat" ? "DEEPSEEK" : target.providerId.toUpperCase()
           if (!hasKey(prefix) && !value(prefix + "_API_KEYS").split(",").some(token => token.trim())) models("missing:" + prefix + "_API_KEY(S)")
         }
       }
@@ -147,5 +164,5 @@ export function checkIntegrations(env: Env, required: readonly Integration[] = [
   const metrics = check("metrics", Boolean(telemetry.metrics), [], "disabled")
   for (const { signal, issue } of telemetry.issues) (signal === "metrics" ? metrics : otlp)(issue)
 
-  return { ok: Object.values(services).every(item => item.status !== "invalid"), liveChecks: false, services }
+  return { ok: Object.values(services).every(item => item.status !== "invalid"), liveChecks: false, approvals, services }
 }

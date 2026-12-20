@@ -55,7 +55,11 @@ vi.mock("@/lib/agent-jobs", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    $queryRaw: vi.fn(),
+    // The combined report always emits a totals row, even without metered jobs.
+    $queryRaw: vi.fn(async (parts: TemplateStringsArray, userId: string) =>
+      parts.join("").includes('AS "totalOpen"') && billingState.has(userId) ? [{
+        jobId: null, totalOpen: 0, ...getState(userId), tokenUsed: 41,
+      }] : []),
     $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     userBilling: {
       upsert: vi.fn(async ({ where }: { where: { userId: string } }) => {
@@ -245,7 +249,11 @@ describe("GET /api/user/billing-metrics", () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.tokenQuota).toBe(DEFAULT_FREE_TOKEN_QUOTA)
-    expect(body.tokenUsed).toBe(0)
-    expect(Array.isArray(body.recentJobs)).toBe(true)
+    // The aggregate represents a commit after account initialization. Use the
+    // same statement's value rather than the earlier initialization read.
+    expect(body.tokenUsed).toBe(41)
+    expect(body.recentJobs).toEqual([])
+    expect(body.unconfirmedCalls).toBe(0)
+    expect(res.headers.get("cache-control")).toContain("no-store")
   })
 })

@@ -1,3 +1,4 @@
+import { preparePaymentErasure } from "@/lib/billing/payment-intent"
 import { prisma } from "@/lib/prisma"
 import { objectStore } from "@/lib/storage/object-store"
 import { audit } from "./audit"
@@ -29,6 +30,10 @@ export async function drainObjectDeletions(keys?: string[], queue = prisma.pendi
   return queue.count({ where: { key: filter } })
 }
 
+export class PaymentReviewPending extends Error {
+  constructor(readonly retryAt: Date) { super("PaymentReviewPending") }
+}
+
 export async function eraseAccount(userId: string, req: Request) {
   const keys = await withOrganization(userId, userId, "manage", async tx => {
     await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`
@@ -39,6 +44,9 @@ export async function eraseAccount(userId: string, req: Request) {
       where: { userId, role: "owner", organizationId: { not: userId } }, select: { userId: true },
     })
     if (active || team) throw new Error("AccountInUse")
+    const retryAt = await preparePaymentErasure(tx, userId)
+    // Commit the review state before reporting a conflict to the caller.
+    if (retryAt) return { retryAt }
     // Account removal is all-or-nothing. Persist every object intent, but
     // never materialize an unbounded key list in the web process.
     const keys = await tx.$queryRaw<{ key: string }[]>`
@@ -57,6 +65,7 @@ export async function eraseAccount(userId: string, req: Request) {
     await tx.user.delete({ where: { id: userId } })
     return keys.map(row => row.key)
   })
+  if (!Array.isArray(keys)) throw new PaymentReviewPending(keys.retryAt)
   if (!keys.length) return 0
   // Maintenance drains larger queues. Never report that the account still
   // exists solely because an external operation failed after COMMIT.

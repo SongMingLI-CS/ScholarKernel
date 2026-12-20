@@ -1,7 +1,8 @@
+import { lockPayee } from "./payment-intent"
 import { withPersonalOrganization } from "@/lib/auth/tenant"
 import type { BillingLedgerType, Prisma } from "../../../generated/prisma/client"
 import { QuotaExceededError } from "./quota-error"
-import { calculateTokenCostMicroUsd, DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
+import { DEFAULT_FREE_TOKEN_QUOTA } from "./token-pricing"
 
 type Tx = Prisma.TransactionClient
 type Balance = {
@@ -20,10 +21,7 @@ type CreditInput = {
   userId: string; amountMicroUsd: bigint; idempotencyKey: string; type: "topup" | "grant"; metadata?: Prisma.InputJsonValue
 }
 
-export function estimateJobCredits(model: string, estimatedTokens: number) {
-  // Covers a planning/review workflow estimate and a minimum retrieval allowance.
-  return 10_000n + calculateTokenCostMicroUsd(model, estimatedTokens, estimatedTokens) * 4n
-}
+export { estimateJobCredits } from "./reservation"
 
 export async function lockBillingAccount(tx: Tx, userId: string): Promise<LockedAccount> {
   await tx.userBilling.createMany({
@@ -157,7 +155,7 @@ export async function debitLateJobUsage(tx: Tx, ref: JobCreditRef, amount: bigin
   }, updated)
 }
 
-export type PaymentTopup = { provider: "stripe"; eventId: string; sessionId: string; userId: string; amountMicroUsd: bigint }
+export type PaymentTopup = { intentId?: string; provider: "stripe"; eventId: string; sessionId: string; userId: string; amountMicroUsd: bigint }
 
 export function recordPaymentTopup(payment: PaymentTopup) {
   return withPersonalOrganization(payment.userId, async tx => {
@@ -165,6 +163,29 @@ export function recordPaymentTopup(payment: PaymentTopup) {
       data: [{ provider: payment.provider, eventId: payment.eventId }], skipDuplicates: true,
     })
     if (!event.count) return
+    const exists = await lockPayee(tx, payment.userId)
+    const intent = await tx.paymentIntent.findFirst({
+      where: { userId: payment.userId, ...(payment.intentId ? { id: payment.intentId } : { sessionId: payment.sessionId }) },
+    })
+    if ((payment.intentId && !intent) || (intent && (intent.amountMicroUsd !== payment.amountMicroUsd ||
+        (intent.sessionId && intent.sessionId !== payment.sessionId)))) throw new Error("PaymentIntentMismatch")
+    if (!exists || intent?.status === "quarantined") {
+      // Late paid event for an erased account. Keep a single minimal item for reconciliation.
+      if (intent) {
+        if (intent.status !== "paid") await tx.paymentIntent.update({
+          where: { id: intent.id }, data: { status: "quarantined", sessionId: payment.sessionId },
+        })
+      } else if (!await tx.billingLedger.findUnique({ where: { idempotencyKey: "checkout:stripe:" + payment.sessionId } })) {
+        await tx.paymentIntent.createMany({ data: [{
+          userId: payment.userId, sessionId: payment.sessionId, requestKey: "legacy:" + payment.sessionId,
+          amountMicroUsd: payment.amountMicroUsd, status: "quarantined", reviewAt: new Date(),
+        }], skipDuplicates: true })
+      }
+      return
+    }
+    if (intent) await tx.paymentIntent.update({
+      where: { id: intent.id }, data: { status: "paid", sessionId: payment.sessionId },
+    })
     await creditBalance({
       userId: payment.userId, amountMicroUsd: payment.amountMicroUsd, type: "topup",
       idempotencyKey: `checkout:${payment.provider}:${payment.sessionId}`,

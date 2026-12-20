@@ -1,6 +1,13 @@
 import { estimateSearchTokenUsage } from "./token-pricing"
 
+export type Measurement = "reported" | "derived" | "total_only" | "partial" | "missing" | "invalid" | "search_estimate"
+export type CallOutcome = "complete" | "failed" | "cancelled" | "incomplete"
 export type RecordTokenUsageInput = {
+  callId?: string
+  measurement?: Measurement
+  outcome?: CallOutcome
+  /** Explicitly preserve existing price terms for a job admitted before the policy change. */
+  legacySettlement?: boolean
   userId: string
   jobId?: string
   executionAttempt?: number
@@ -74,15 +81,30 @@ function safeRecord(
   }
 }
 
+export function measureUsage(usage?: UsageCountsInput | null) {
+  const values = [usage?.inputTokens, usage?.outputTokens, usage?.totalTokens]
+  const [input, output, total] = values
+  let measurement: Measurement
+  const invalid = values.some(n => n != null && (!Number.isSafeInteger(n) || n < 0 || n > 1_000_000_000))
+  if (invalid || (total != null && ((input ?? 0) + (output ?? 0) > total ||
+      (input != null && output != null && input + output !== total)))) measurement = "invalid"
+  else if (input != null && output != null) measurement = "reported"
+  else if (input == null && output == null) measurement = total == null ? "missing" : "total_only"
+  else measurement = total == null ? "partial" : "derived"
+  return { ...extractUsageCounts(measurement === "invalid" ? null : usage), measurement }
+}
+
 export function recordLlmUsageAsync(
-  ctx: { userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void> },
+  ctx: { perCallMetering?: boolean; userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void> },
   modelUsed: string,
   usage: UsageCountsInput | undefined | null,
   ttftMs?: number | null
 ) {
   if (!ctx.userId || !ctx.recordTokenUsage) return
-  const counts = extractUsageCounts(usage)
-  if (counts.inputTokens + counts.outputTokens <= 0) return
+  if (ctx.perCallMetering) return
+  const counts = measureUsage(usage)
+  // Compatibility callbacks without a call identifier cannot close an attempt.
+  if (counts.measurement === "missing") return
   return safeRecord(ctx.recordTokenUsage, {
     userId: ctx.userId,
     jobId: ctx.jobId,
@@ -93,7 +115,7 @@ export function recordLlmUsageAsync(
 }
 
 export function recordSearchUsageAsync(
-  ctx: { userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void> },
+  ctx: { perCallMetering?: boolean; userId?: string; jobId?: string; recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void> },
   provider: "tavily" | "serper",
   query: string,
   resultChars: number
@@ -103,6 +125,7 @@ export function recordSearchUsageAsync(
   return safeRecord(ctx.recordTokenUsage, {
     userId: ctx.userId,
     jobId: ctx.jobId,
+    measurement: "search_estimate",
     modelUsed: provider === "tavily" ? "tavily-search" : "serper-search",
     inputTokens: tokens,
     outputTokens: 0,

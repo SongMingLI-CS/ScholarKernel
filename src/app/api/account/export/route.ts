@@ -20,9 +20,16 @@ export async function GET(req: Request) {
             balanceMicroUsd: true, heldMicroUsd: true, billingMode: true, cycleResetAt: true,
             planTier: true, tokenQuota: true, tokenUsed: true, totalSpent: true, updatedAt: true,
           } },
+          providerCalls: { select: {
+            id: true, jobId: true, executionAttempt: true, workerGeneration: true, role: true,
+            stepKey: true, provider: true, model: true, startedAt: true,
+              maxOutputTokens: true, outputLimitPolicyVersion: true,
+          } },
           tokenAuditLogs: { select: {
             id: true, jobId: true, modelUsed: true, inputTokens: true, outputTokens: true,
-            calculatedCost: true, calculatedCostMicroUsd: true, ttftMs: true, createdAt: true,
+            calculatedCost: true, calculatedCostMicroUsd: true, estimatedCostMicroUsd: true,
+            executionAttempt: true, callId: true, priceVersion: true, priceSource: true,
+            canonicalModel: true, measurement: true, outcome: true, ttftMs: true, createdAt: true,
           } },
         },
       })
@@ -36,7 +43,7 @@ export async function GET(req: Request) {
             sections: true, formulas: true, status: true, createdAt: true, updatedAt: true,
             chunks: {
               orderBy: { ordinal: "asc" },
-              select: { id: true, ordinal: true, text: true, page: true, bbox: true, sectionTitle: true },
+              select: { id: true, ordinal: true, text: true, page: true, pageBasis: true, bbox: true, sectionTitle: true },
             },
           },
         } },
@@ -49,7 +56,10 @@ export async function GET(req: Request) {
         },
       })
       await audit(tx, { orgId: userId, actorId: userId, action: "export", resourceType: "User", resourceId: userId }, req)
-      return { account, projects, ledger }
+      const paymentIntents = await tx.paymentIntent.findMany({
+        where: { userId }, select: { id: true, status: true, amountMicroUsd: true, createdAt: true, updatedAt: true, reviewAt: true },
+      })
+      return { account, projects, ledger, paymentIntents }
     }, { timeout: 15_000, isolationLevel: "RepeatableRead" })
     return new Response(JSON.stringify(data, (_, value) => typeof value === "bigint" ? String(value) : value), {
       headers: {

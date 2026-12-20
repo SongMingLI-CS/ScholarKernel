@@ -38,16 +38,43 @@ export function normalizeModelKey(modelUsed: string): string {
   return modelUsed.trim().toLowerCase().replace(/^[^/]+\//, "")
 }
 
-export function resolveModelPricing(modelUsed: string): ModelPricing {
-  const key = normalizeModelKey(modelUsed)
-  const exact = Object.prototype.hasOwnProperty.call(MODEL_PRICING, key)
-    ? MODEL_PRICING[key]
-    : undefined
-  if (exact) return exact
-  for (const [pattern, pricing] of PRICING_PATTERNS) {
-    if (key.includes(pattern)) return pricing
+export const PRICE_VERSION = "sk-2026-12-v1"
+const approvedAliases = new Map([
+  ["gpt-4o-mini-2024-07-18", "gpt-4o-mini"],
+  ["gpt-4o-2024-08-06", "gpt-4o"],
+  ["gpt-4o-2024-11-20", "gpt-4o"],
+  ["gpt-4.1-2025-04-14", "gpt-4.1"],
+  ["gpt-4.1-mini-2025-04-14", "gpt-4.1-mini"],
+  ["claude-3-5-sonnet-20241022", "claude-3-5-sonnet"],
+  ["claude-sonnet-4-20250514", "claude-sonnet-4"],
+])
+
+export function quoteModel(modelUsed: string) {
+  const key = modelUsed.trim().toLowerCase()
+  const canonical = approvedAliases.get(key) ?? key
+  const exact = Object.hasOwn(MODEL_PRICING, canonical)
+  const matched = exact ? undefined : PRICING_PATTERNS.find(([pattern]) => normalizeModelKey(key).includes(pattern))
+  const source = exact ? (canonical === key ? "exact" : "alias") : matched ? "pattern" : "default"
+  return {
+    canonical: exact ? canonical : matched?.[0] ?? key,
+    source, approved: exact, priceVersion: PRICE_VERSION, rounding: "half_up_per_row",
+    rates: exact ? MODEL_PRICING[canonical] : matched?.[1] ?? DEFAULT_PRICING,
   }
-  return DEFAULT_PRICING
+}
+
+export function approvedModelRoute(provider: string, model: string) {
+  const quote = quoteModel(model)
+  if (!quote.approved) return false
+  const key = quote.canonical
+  return provider === "openai" ? key.startsWith("gpt-")
+    : provider === "google" ? key.startsWith("gemini-")
+    : provider === "anthropic" ? key.startsWith("claude-")
+    : provider === "deepseek_openai_compat" ? key.startsWith("deepseek-")
+    : (provider === "serper" || provider === "tavily") && key === provider + "-search"
+}
+
+export function resolveModelPricing(modelUsed: string): ModelPricing {
+  return quoteModel(modelUsed).rates
 }
 
 export function calculateTokenCost(modelUsed: string, inputTokens: number, outputTokens: number): number {

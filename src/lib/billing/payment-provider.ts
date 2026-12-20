@@ -2,10 +2,11 @@ import Stripe from "stripe"
 import { appPath } from "@/lib/app-path"
 import type { PaymentTopup } from "./ledger"
 
-type CheckoutRequest = { userId: string; idempotencyKey: string }
+type CheckoutRequest = { userId: string; idempotencyKey: string; intentId?: string; expectedMicroUsd?: bigint }
 
 export interface BillingProvider {
-  createCheckout(request: CheckoutRequest): Promise<{ checkoutUrl: string }>
+  createCheckout(request: CheckoutRequest): Promise<{ checkoutUrl: string; sessionId?: string }>
+  resumeCheckout(sessionId: string, userId: string, intentId: string): Promise<{ checkoutUrl: string } | null>
   verifyWebhook(payload: string, signature: string): PaymentTopup | null
 }
 
@@ -38,8 +39,16 @@ function getCheckoutConfiguration() {
 class StripeBillingProvider implements BillingProvider {
   constructor(private readonly stripe: Stripe) {}
 
-  async createCheckout({ userId, idempotencyKey }: CheckoutRequest) {
+  async resumeCheckout(sessionId: string, userId: string, intentId: string) {
+    const session = await this.stripe.checkout.sessions.retrieve(sessionId)
+    if (session.client_reference_id !== userId || session.metadata?.intentId !== intentId ||
+        session.status !== "open" || !session.url) return null
+    return { checkoutUrl: session.url }
+  }
+
+  async createCheckout({ userId, idempotencyKey, intentId, expectedMicroUsd }: CheckoutRequest) {
     const { appOrigin, price, cents } = getCheckoutConfiguration()
+    if (expectedMicroUsd != null && expectedMicroUsd !== BigInt(cents) * 10_000n) throw new BillingProviderConfigurationError()
     const stripePrice = await this.stripe.prices.retrieve(price)
     if (!stripePrice.active || stripePrice.type !== "one_time" || stripePrice.billing_scheme !== "per_unit" ||
         stripePrice.currency !== "usd" || stripePrice.unit_amount !== Number(cents)) {
@@ -56,12 +65,12 @@ class StripeBillingProvider implements BillingProvider {
       adaptive_pricing: { enabled: false },
       client_reference_id: userId,
       line_items: [{ price, quantity: 1 }],
-      metadata: { billingPurpose: PURPOSE, expectedUsdCents: cents },
+      metadata: { billingPurpose: PURPOSE, expectedUsdCents: cents, ...(intentId ? { intentId } : {}) },
       success_url: success.toString(),
       cancel_url: cancel.toString(),
     }, { idempotencyKey: `topup:${userId}:${idempotencyKey}` })
     if (!session.url) throw new Error("StripeCheckoutUrlMissing")
-    return { checkoutUrl: session.url }
+    return { checkoutUrl: session.url, ...(intentId ? { sessionId: session.id } : {}) }
   }
 
   verifyWebhook(payload: string, signature: string): PaymentTopup | null {
@@ -87,6 +96,7 @@ class StripeBillingProvider implements BillingProvider {
     return {
       provider: "stripe", eventId: event.id, sessionId: session.id, userId: session.client_reference_id,
       amountMicroUsd: BigInt(expected) * 10_000n,
+      ...(session.metadata.intentId ? { intentId: session.metadata.intentId } : {}),
     }
   }
 }

@@ -73,6 +73,29 @@ describe("external service preflight", () => {
     expect(result.services[service].issues.length).toBeGreaterThan(0)
   })
 
+  it("distinguishes callback configuration from permission to sell and validates priced routes before opening admission", () => {
+    expect(checkIntegrations(hosted)).toMatchObject({
+      ok: true, approvals: { hostedCharges: false, checkout: false, projectFileHosting: true },
+    })
+    const paid = { ...hosted, SCHOLAR_HOSTED_CHARGES_APPROVED: "1", SCHOLAR_CHECKOUT_APPROVED: "1" }
+    expect(checkIntegrations(paid).services.models.issues).toContain("unapproved-price:LLM_MODEL_ROUTES")
+    const allowed = { ...paid, LLM_MODEL_ROUTES: JSON.stringify({
+      planner: [{ providerId: "google", model: "gemini-2.0-flash" }],
+    }) }
+    expect(checkIntegrations(allowed)).toMatchObject({
+      ok: true, approvals: { hostedCharges: true, checkout: true, projectFileHosting: true },
+    })
+    expect(checkIntegrations({ ...allowed, PROJECT_FILE_HOSTING: "0" })).toMatchObject({
+      ok: true, approvals: { projectFileHosting: false },
+    })
+    for (const setting of ["SCHOLAR_HOSTED_CHARGES_APPROVED", "SCHOLAR_CHECKOUT_APPROVED", "PROJECT_FILE_HOSTING"]) {
+      expect(checkIntegrations({ ...local, [setting]: "1" }).ok).toBe(false)
+      const invalid = checkIntegrations({ ...allowed, [setting]: "private-value" })
+      expect(invalid.ok).toBe(false)
+      expect(JSON.stringify(invalid)).not.toContain("private-value")
+    }
+  })
+
   it("does not count a disabled scholarly search or rotation-only keys as a full deployment", () => {
     expect(checkIntegrations({ ...hosted, SCHOLARLY_SEARCH: "0" }, ["scholarly"]).ok).toBe(false)
     expect(checkIntegrations({ ...hosted, OPENAI_API_KEY: "" }).ok).toBe(false)
