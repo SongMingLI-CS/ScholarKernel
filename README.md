@@ -1,6 +1,6 @@
 # ScholarKernel Web
 
-ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网关、本地会话持久化（Prisma + PostgreSQL）。
+ScholarKernel 提供学术对话、多模型调用、项目文献检索和可协作的文稿。普通会话由应用服务写入 PostgreSQL。仅本机文本模式使用浏览器内存，刷新会丢失未下载的内容。
 
 **产品主仓库**：[SongMingLI-CS/ScholarKernel](https://github.com/SongMingLI-CS/ScholarKernel)
 
@@ -8,7 +8,7 @@ ScholarKernel 的 Web 全栈客户端：对话式学术 Agent UI、多模型网�
 
 [发布验收与回滚](docs/release-gates.md)定义候选版、预发布和生产小流量三个阶段。使用干净 Git 检出运行 `npm run ops:release` 生成当前版本计划，`npm run release:check -- candidate "$D"` 检查证据目录中的 CI 和独立 Docker 演练报告。缺少证据时命令会阻断；本地回归通过不是生产发布许可。当前完成范围和未验收项见 [PROGRESS.md](PROGRESS.md)。
 
-**本轮升级有两个必要动作**：迁移后重新授予 Worker 策略锁函数权限；原有清理任务默认变为只预演，确认预演和备份恢复后，已获批的定时清理需显式传入 `--apply`。
+**升级前请先读[兼容与回退顺序](RELIABILITY.md)和[计量及付款手册](docs/billing-recovery.md)。** 暂停新写入，排空旧任务，备份并验证恢复，再迁移、重新授权和切换进程。旧客户端普通保存缺少所见版本会收到 428。新版默认暂停托管收费任务和新充值，两项独立控制。定期清理仍默认只预演，备份恢复与预演核对后才为获批任务传入 `--apply`。
 
 ## 部署与升级
 
@@ -64,7 +64,7 @@ npm run collab  # 用 Web 角色，COLLAB_PORT 默认 1234，公网通过 WSS �
 
 ## 开发和验收
 
-本地将共享变量放入 `.env`，运行迁移后分别启动 `npm run dev` 和 `npm run worker`。仅私有开发环境支持 `AGENT_INLINE_EXECUTION=1`。所有配置示例见 [.env.example](.env.example)，不要提交真实凭据。
+本地将共享变量放入 `.env`，运行迁移后分别启动 `npm run dev` 和 `npm run worker`。仅私有开发环境支持 `AGENT_INLINE_EXECUTION=1`。常用配置见 [.env.example](.env.example)，计费开关与文件托管开关见下文。不要提交真实凭据。
 
 ```bash
 # 使用专用的测试数据库和独立 Redis 编号，先部署迁移
@@ -75,6 +75,8 @@ npm run eval
 npm run eval:retrieval
 # 针对已启动的隔离 Hosted 实例、协作服务、Worker 和可用的测试桶，需预装 Playwright Chromium
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_COLLAB=1 SCHOLAR_TEST_LIBRARY=1 npm run test:e2e -- e2e/hosted-identity.spec.ts
+# 仅用回环地址和一次性 Hosted 库，需同时具备 Playwright 的 Chromium、Firefox 与 WebKit
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:3001 NEXT_PUBLIC_BASE_PATH=/scholar SCHOLAR_TEST_HOSTED=1 SCHOLAR_TEST_HANDOFF=1 npm run test:e2e -- e2e/hosted-handoff.spec.ts --retries=0
 ```
 
 GitHub Actions 在主分支推送或 PR 时运行。普通集成测试使用一次性测试库；另建两套非特权登录，设置 `SCHOLAR_TEST_RLS=1`，单独运行租户边界、运行身份、协作撤权和数据生命周期四组测试。完整文件列表见 [CI](.github/workflows/ci.yml) 的 `RESTRICTED_SUITES`，手动复测见[租户隔离说明](docs/tenant-isolation.md)。
@@ -137,6 +139,13 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 
 若服务器连接 Debian 官方源缓慢，可设置 `DEBIAN_MIRROR=http://mirrors.aliyun.com` 再构建；npm 下载缓慢时可设置 `NPM_REGISTRY=https://registry.npmmirror.com`。
 
+## 会话、文稿与资料边界
+
+- 切换会话期间等待详情加载，失败后重试目标会话。普通文稿由 `clientDraftId` 标识首次创建，修改时发送 `baseVersion`。遇到 409 时先核对原稿和本地副本，保留当前编辑并选择另存。已有协作快照的文稿在协作页继续编辑。详见[协作权限和版本](docs/collaboration-authorization.md)。
+- 对话备份按当前身份、批次和序号逐会话恢复为新副本。中断后用同一文件和账号核对收据。原消息编号不会被复用。会话备份不能替代协作快照、文献对象或数据库备份。
+- 仅本机文本模式只向浏览器所在机器的回环 Ollama 发送本轮文字及该内存会话的上下文。可问答、摘要、润色。需要服务端处理的项目检索、上传、PDF/DOCX 解析与多人评审在此模式下不可用。离开前下载草稿。登录、页面和配置仍可能访问应用，先前已受理的后台任务可能继续。服务器端 Ollama 由服务端发起，按普通会话保存。
+- 需要关闭新文件托管时，在服务端设置 `PROJECT_FILE_HOSTING=0`。已签发的短期链接、已有对象、入队任务和公开书目查询分别管理。参见[文献上传和恢复](docs/document-ingestion.md)。
+
 ## Agent 后台任务与流式恢复
 
 部署前先用 `npm run db:migrate` 应用迁移。`POST /api/agent/jobs` 提交后返回 HTTP 202，
@@ -144,8 +153,8 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 断线后以最后收到的事件 ID 设置 `Last-Event-ID`。取消使用
 `POST /api/agent/jobs/{id}/cancel`，读取和取消均需要任务属主的会话。
 
-处于 `error` 状态的流式任务可由属主调用 `POST /api/agent/jobs/{id}/resume`，
-重新预留 token 配额并复用原有任务和对话消息。响应返回新轮次和 `afterSeq`，
+提交回包丢失先查 `GET /api/conversations/{id}/jobs?assistantMessageId=…`。列表可用 `recoverable=1` 或 `status` 过滤，使用 `nextCursor` 继续翻页。按返回的 `jobId` 重新连接。查无结果时保留待确认状态，避免自动重新生成。
+只有 `canResume=true` 时才提示属主确认 `POST /api/agent/jobs/{id}/resume`。请求体带 `expectedAttempt`，托管模式另带 `X-Scholar-Reservation`。重新预留对应额度并复用任务和对话消息。响应返回新轮次和 `afterSeq`，
 可作为首次连接的 `Last-Event-ID`。SSE 默认回放当前轮次，并通过
 `X-Agent-Start-After` 告知客户端当前轮次的起始游标。已成功落库的步骤由
 `AgentJobStep` 恢复，上一轮事件继续留存在 PostgreSQL。
@@ -154,7 +163,7 @@ Next.js 16 · React 19 · Prisma · Zustand · Vercel AI SDK · Tailwind 4
 单机开发默认使用有界内存缓存，两种配置均从 PostgreSQL 回放缺失事件。
 反向代理需对 SSE 关闭响应缓冲并允许超过 15 秒的空闲超时。生产任务需要 Redis 和独立 Worker。
 `AGENT_WORKER_CONCURRENCY` 默认 4。人工审批时任务进入 `waiting_approval`，释放 Worker，
-由属主通过 `POST /api/agent/intervention` 提交决定，任意 Worker 可恢复。
+由属主通过 `POST /api/agent/intervention` 带原审批号、轮次和节点提交决定，Worker 恢复时复核授权和预留条件。会话还有在途任务时，删除会话和清空消息均返回 409。
 `AGENT_APPROVAL_TTL_MS` 默认 86400000。Worker 定期补投待执行任务。运行中的任务使用数据库租约；若执行进程中断，其他 Worker 可在租约失效后、任务截止前接管同一计费轮次。旧代次不能再提交结果。外部调用仍可能重试，详见[恢复边界](RELIABILITY.md)。
 私有化部署沿用 token 配额。Hosted 部署按下文的余额账本预留和结算。
 
@@ -165,19 +174,6 @@ Hosted 部署设置 `SCHOLAR_HOSTED_MODE=1`，配置会话认证和服务端供�
 
 ## Hosted 余额与 Stripe 充值
 
-启用 Hosted 计费前运行 `npm run db:migrate`。未配置体验金时初始余额为零，历史 token 用量和
-美元展示字段保留。新托管任务以微美元整数记账，创建和续跑均预留估算额度。
-结束时按该轮次已记录的用量结算；失败、取消或过期且无用量时释放冻结额。
-超出估算的用量仍按实扣除，余额可能为负。余额不足时新任务返回 HTTP 402。
-用量基于应用定价表和供应商返回的统计，检索用量按等效 token 估算。
+`SCHOLAR_HOSTED_MODE=1` 选择托管模式。新托管任务还要求 Web 和 Worker 均设置 `SCHOLAR_HOSTED_CHARGES_APPROVED=1`。新建和错误续跑需要展示并确认该轮预留。无确认或条件变化返回 428，余额不足返回 402。每次模型请求有独立的输出参数，一项任务可能多次调用。当前合同按已计费用量结算，费用可超出预留并使余额为负。业务方未接受这一规则时保持关闭。
 
-配置 `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_TOPUP_PRICE_ID`、
-`STRIPE_TOPUP_USD_CENTS` 和 `STRIPE_APP_ORIGIN`。Price 必须是符合配置金额的一次性
-USD 价格，origin 填公网 HTTPS 协议和域名，子路径由 `NEXT_PUBLIC_BASE_PATH` 提供。
-以登录会话和 `Idempotency-Key` 调用 `POST /api/billing/checkout` 取得 `checkoutUrl`。
-在 Stripe 注册含部署子路径的 `/api/billing/webhooks/stripe`，订阅
-`checkout.session.completed` 和 `checkout.session.async_payment_succeeded`。
-到账以签名支付事件和账本为准，余额可在 `GET /api/user/billing-metrics` 的
-`credits` 对象查看，金额字段为十进制微美元字符串。
-
-如执行进程退出且没有连接回放，到期任务的冻结额会在该账户下次提交或续跑时处理。
+新收款另需 `SCHOLAR_CHECKOUT_APPROVED=1` 和可用的 Stripe 配置。停收后保留签名回调、历史结算及对账流程。`GET /api/user/billing-metrics` 区分估算、待核、已计量和实际结算。没有确认的金额不能当作零费用。接口字段、价格版本、失败处理、异步支付、注销和只读核对见[计量及付款手册](docs/billing-recovery.md)。

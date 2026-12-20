@@ -14,6 +14,24 @@
 | `canary "$D"` | `policy.json`、`staging.json`、`staging-replay.json` | 预发布实测、旧版本可恢复、获得小流量变更授权 |
 | `promote "$D"` | `production.json`、`production-replay.json` | 生产小流量完成且晚于预发布，复核线上告警和回切方案后再决定是否全量 |
 
+任务回执索引的迁移、按个人范围回填以及核对方式见[任务恢复](job-recovery.md)。
+
+## 浏览器恢复检查
+
+CI 在生产构建之前以独立的 Next 开发实例运行 `npm run test:e2e -- --config=playwright.recovery.config.ts`。仅在一次性检出中执行。不得含本地环境文件。使用完成迁移、只含合成数据的回环 PostgreSQL `testdb`，显式给出端口、`SCHOLAR_TEST_JOB_BROWSER=1` 和绝对路径 `RUNNER_TEMP`。该实例使用回环端口 55470 和 55471，不复用外部应用。模型由本地流式 HTTP 夹具提供，上传服务交互使用浏览器拦截，禁用外部检索。不得向此环境传入线上配置。
+
+`scripts/acceptance/recovery.ts` 按三个文件和 16 个用例编号复核刷新停止、丢回执、文稿冲突、草稿隔离、下载、备份导入、项目切换和上传恢复。`UX-compact` 在 320、844、820 和 1024 像素宽度下验证输入、导航、文献面板、保存中旋转、单编辑器与文稿关闭。视口回归不代替真机。计费用例 `R5-consent` 要求拒绝确认不提交、报价过期保留输入，`R6-metrics` 要求待核不冒充最终金额且断线不保留旧余额。浏览器响应夹具不能代替受限角色的账本核对或渠道沙箱。每项只允许运行一次，漏项、重复、跳过、预期失败、重试、非 Chromium 和未捕获错误均中止。原始 `recovery.json` 仅存临时目录，`ci.json` 新增 `recovery` 通过数。当前版本的读取器拒绝缺少此项的旧结果。原来的三阶段和 `window/v1` 字段保持不变。回退代码时使用对应提交自己的证据和检查器。
+
+这些回归不证明真实登录、对象存储、供应商、多人协作、生产 Worker 或真实网络已通过。它们各自还需要获授权环境的独立复核，在观测窗口填入对应记录编号。
+
+同一作业先装好与锁文件一致的 Chromium、Firefox 和 WebKit。Chromium 恢复组结束且其开发进程退出后，运行 `npm run test:e2e -- --config=playwright.compat.config.ts`。两组共用回环端口，不并行执行。每组结束后，CI 把该组生成的 `.next/dev` 移至独立临时目录，避免另一组和生产构建读取半写入的路由声明。Firefox 与开启触控的 WebKit 各跑 `UX-compact`、`J1-refresh`、`J2-approval`、`C4-download`、`L2-switch`，分别涵盖工作区可达性、刷新与停止、换轮审批、独立下载和项目切换。CI 从独立的 `compat.json` 按文件、引擎和编号核对 10 次结果，额外记录 `compatibility`。把另一个引擎的同名测试重复两次、仅完成 Chromium 或复用旧摘要都会被拒绝。浏览器引擎与视口模拟不能覆盖实际 iOS 键盘、系统文件选择器和 Android 后台恢复。
+
+## 三个浏览器接续同一份稿件
+
+生产构建后，CI 将静态资源和 public 复制到 standalone 目录，运行 `npm run test:e2e -- --config=playwright.handoff.config.ts`。测试只使用回环 testdb 的 sk_web 和 Redis 14，端口 55475，需显式启用 `SCHOLAR_TEST_HOSTED=1` 与 `SCHOLAR_TEST_HANDOFF=1`，设置绝对路径 `RUNNER_TEMP`。禁止复用已有服务、管理员连接及真实环境文件。应用在启动前核验数据库角色，测试临时生成会话配置。
+
+`C2-handoff` 用 Chromium、WebKit 和 Firefox 分别登录同一合成账户。手机视口断网编辑，桌面先提交，手机重连旧写被拒，用户对照后另存副本，平板重新打开两份稿件。门禁只接收一条独立的首次成功记录，CI 摘要要求 `handoff=1`。缺件、重试或换用其他用例都会阻止候选。原始报告只存临时目录。测试未覆盖真机进程回收、原生客户端及真实移动网络。
+
 ## 预先确定判据
 
 `policy.json` 为审批后锁定的下列对象，**不要照抄数值**。数字由负责人按该服务和目标环境在采样前批准，时间均用 UTC ISO 8601（Z）。`revision` 是本次提交，`releaseId` 见计划；`rollbackRevision` 是另一个经过验证的 40 位提交。文档中的占位字符串故意不符合校验要求，缺值就停止。

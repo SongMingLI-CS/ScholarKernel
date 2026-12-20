@@ -30,8 +30,13 @@ OTEL_METRIC_EXPORT_INTERVAL=30000
 | `web.agent.submit` | 受理可用率 ≥99.5%：ok ÷ (ok + error)。错误含 5xx 与抛错；4xx 为 rejected，429 为 throttled，显式取消为 cancelled，不计入该分母；需另看这些流量。受理成功中 ≥95% 在 1 秒内返回。 |
 | `web.ready`、`web.worker` | 应用内探针耗时和结果。外部成功探测次数占计划次数目标各 ≥99.9%。`/live` 只表示 Web 存活，不应触发依赖故障重启风暴。 |
 | `agent.dispatch`、`document.dispatch` | BullMQ 投递尝试；文档按批计。deferred 是交由持久化队列对账，可能已送达，不等于任务失败。 |
-| `sk_queue_oldest_seconds{queue}`、`sk_worker_last_heartbeat_timestamp_seconds` | Worker 仅在成功发布心跳后上报。每个副本测量整个队列，取新鲜副本间的最大值，**不能相加**。统计可执行等待，不含审批、活跃租约和退避。目标：有新鲜样本的分钟中 ≥99% 不超过 300 秒；缺数单独告警。 |
+| `sk_queue_oldest_seconds{queue="agent"或"document"}`、`sk_worker_last_heartbeat_timestamp_seconds` | Worker 仅在成功发布心跳后上报。每个副本测量整个队列，取新鲜副本间的最大值，**不能相加**。统计可执行等待，不含审批、活跃租约和退避。目标：有新鲜样本的分钟中 ≥99% 不超过 300 秒；缺数单独告警。 |
+| `sk_queue_oldest_seconds{queue="expired_settlement"}` | 从最早已过期且仍处于 pending、running 或 waiting_approval 的执行期限到数据库当前 UTC 时间的秒数，无此项为零。它衡量过期待结算延迟。采样发生在心跳发布前，不能作为消费者健康证明。 |
+| `sk_recovery_abandoned_jobs` | 仍在执行期限内、租约已经到期的 running 作业个数。跨副本取最新样本的最大值。与过期待结算秒数分开观察。 |
 | `agent.queue.process`、`document.ingest`、`agent.run` | 投递处理或执行尝试，可能重复、过期或进入重试，不作为终态成功率。追踪中的 document.outcome 标出 retry、stale、ready、failed。 |
+| `sk_recovery_rows_total{kind,result}` | 每页实际访问的行数。`processed` 包含并发抢先处理后的无操作，`deferred` 表示本次没能确认处理。跨副本与前排抽样会重复，不能用作独立作业数。 |
+| `sk_recovery_wraps_total{kind}`、`sk_recovery_scan_seconds` | 回到第一页次数和每页扫描时间。空页也会回绕。检查 `expired`、`abandoned`、`pending`、`document_expired`、`document_pending` 是否仍在前进。作业每类每页 100 条，文献 200 条，非首页另抽取最早 5 条，按 ID 去重。 |
+| `sk_recovery_abandoned_jobs` | 未过执行截止时间但运行租约已失效的作业。与同一实例的最新成功心跳联看。 |
 | `sk_agent_settlements_total{result}` | 持久化终态提交后记录。参考目标 completed ÷ (completed + failed + expired) ≥99%，用户取消另计。进程在提交与导出间崩溃可能漏点；对账以数据库和账本为准。 |
 | `llm.request`、`retrieval.search` | 前者为已配置模型路由的一次候选调用，流式仅计建流前；后者是单个学术来源的逻辑查询，含缓存和内部重试。均非供应商原始 HTTP 次数；不要以此推算费用。 |
 | `retrieval.hybrid`、`retrieval.embedding`、`retrieval.db`、`retrieval.rerank`、`llm.usage` | 检索分段与用量入账耗时。排查慢查询和降级时结合追踪，不把降级成功解释成远端完全可用。 |
@@ -50,9 +55,11 @@ OTEL_METRIC_EXPORT_INTERVAL=30000
 | 告警 | 先查什么，何时恢复 |
 | --- | --- |
 | ScholarTelemetryMissing / ScholarHeartbeatMissing | 先看同一环境的两个独立探针及采集器接收/拒绝量。检查 SDK 开关、HTTPS、凭据、时钟；用 `npm run ops:worker-health` 确认活跃副本、心跳秒数。若 Web 正常但 Worker 失联，核对 Worker 数据库角色、Redis 与消费者是否暂停。恢复以连续新鲜心跳和真实探针为准，不只看进程 PID。 |
-| ScholarQueueOverdue / ScholarDispatchDeferred | 先区分 agent 与 document。检查 Redis 连接、数据库可用性、租约回收和定时对账；仅上游有余量且数据库连接预算充足时逐步扩容。不要清空 Redis、重置租约或绕过幂等键。确认投递恢复、积压持续下降且没有重复结算。 |
+| ScholarQueueOverdue / ScholarDispatchDeferred | 先区分 agent、document 和 expired_settlement。后者核对过期扫描、账本与未释放预留，不要重放模型。检查 Redis 连接、数据库可用性、租约回收和定时对账；仅上游有余量且数据库连接预算充足时逐步扩容。不要清空 Redis、重置租约或绕过幂等键。确认投递恢复、积压持续下降且没有重复结算。 |
 | ScholarSubmitBurn / ScholarSubmitSlow | 5 分钟与 1 小时同时超过 14 倍错误预算且短窗样本 ≥50，或成功受理 1 秒达标率低。关联最近发布、鉴权/限流变化、连接池等待与 SQL 延迟。优先按既定流程停止扩大发布、回退兼容应用；不可擅自回滚数据库或重发用户请求。 |
 | ScholarProviderDegraded | 按固定 provider 查看 error 与 throttled；核对限额、超时和熔断。只允许切换到组织已授权的候选，不重放已开始输出的流，不把私有文档发给未授权服务。恢复后检查失败率和付费账本。 |
+| ScholarAbandonedLeases | 最近 90 秒有心跳的实例持续 3 分钟看到失租积压。检查 Worker 续租、数据库时钟、回收代次及重新投递。待新鲜实例都报告消退再解除。 |
+| ScholarRecoveryDeferred | 同类 5 分钟内至少 3 条延后且持续 1 分钟。对照扫描耗时、回绕数和队列年龄，检查数据库及 Redis。不要跳过代次校验或手工重复结算。 |
 | ScholarAgentSettlementFailures | 核对失败与超时是否同步升高，结合处理尝试、队列年龄和上游状态定位。用受控审计流程比较账本与数据库终态，区分用户取消与真正失败；未查清前不手工补扣。 |
 
 ## 4. 离线验收与上线证据

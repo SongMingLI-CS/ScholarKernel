@@ -21,6 +21,12 @@ node --import tsx scripts/check-integrations.ts --all
 
 这是面向发布的严格子集：OAuth 要求独立配置 `AUTH_SECRET` 和 `AUTH_URL`，外部 URL 要求 HTTPS，不允许内嵌用户名、密码或片段；仅允许同机 OTLP 采集端使用回环 HTTP。预检不校验凭据有效性、域名控制权、网络连通性、额度、费用、路由实际调用情况或线上延迟。
 
+### 三项独立开关
+
+预检输出 `approvals.hostedCharges`、`approvals.checkout` 和 `approvals.projectFileHosting`。前两项仅在对应的 `SCHOLAR_HOSTED_CHARGES_APPROVED`、`SCHOLAR_CHECKOUT_APPROVED` 为 `1` 时开启。`PROJECT_FILE_HOSTING` 默认沿用原行为，显式 `0` 关闭，显式 `1` 需配置对象桶。三个开关的非空值仅接受 `0` 或 `1`。
+
+启用托管计费要求 Hosted、主模型和每个显式路由的供应商与价表匹配。启用收款要求 Hosted 及完整 Stripe 配置。保留回调配置时仍可暂停新收款。`--all` 强制检查服务组，不能授权付费。见[计量和收款恢复](billing-recovery.md)。
+
 ## 2. 对照表
 
 | 组 | 配置与常见失败 | 获准联调后应核对的结果 |
