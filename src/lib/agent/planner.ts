@@ -414,10 +414,9 @@ function sanitizeTaskList(data: unknown): Record<string, unknown>[] {
   return data.map((item, index) => sanitizeTaskItem(item, index))
 }
 
-function normalizeModelId(providerId: ActiveProviderId, model: string) {
-  if (providerId === "deepseek_openai_compat") return "deepseek-chat"
-  const m = (model ?? "").trim()
-  return m
+/** Defaults apply only to an empty choice. The model ID is also a price and audit identity. */
+export function normalizeModelId(providerId: ActiveProviderId, model: string) {
+  return (model ?? "").trim() || (providerId === "deepseek_openai_compat" ? "deepseek-chat" : "")
 }
 
 /** 规划与拦截路径统一：禁止 local，推理侧使用当前云端模型 ID（active 非 Ollama）或 deepseek-chat（默认兜底）。 */

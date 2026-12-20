@@ -24,11 +24,11 @@ function clip(text: string, chars: number) {
 }
 
 /** Retain a ranked prefix with its original IDs and metadata. Never cite a dropped passage. */
-export function projectEvidence(hits: AcademicSearchHit[]) {
+export function projectEvidence(hits: AcademicSearchHit[], heading = "项目文献证据（仅供引用）") {
   const sources: AcademicSearchHit[] = []
   let content = ""
   for (const hit of hits.slice(0, MAX_PAPERS)) {
-    const prefix = content ? "\n" : "项目文献证据（仅供引用）\n"
+    const prefix = content ? "\n" : heading + "\n"
     const line = prefix + "[" + hit.source_id + "] " + clip(hit.title, 160) + " " + clip(hit.snippet ?? "", 600)
     if (content.length + line.length > MAX_CHARS || estimateEvidenceTokens(content + line) > MAX_ESTIMATED_TOKENS) break
     sources.push(hit)

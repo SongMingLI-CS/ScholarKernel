@@ -1,14 +1,17 @@
 import { createModelPolicy, restrictModelKeys } from "@/lib/llm/model-router"
 import { searchScholarlySources } from "@/lib/tools/scholarly-sources"
 import { traced } from "@/lib/trace"
+import { prepareProjectEvidence } from "@/lib/retrieval/evidence-checkpoint"
 import { projectLookupLimit } from "@/lib/retrieval/project-context"
 import { calculateTokenCostMicroUsd } from "@/lib/billing/token-pricing"
 import { createFileTool } from "@/lib/tools/file-tool"
 import { AgentExecutor } from "@/lib/agent-executor"
-import { runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
+import { IncompleteOutputError, ModelPolicyError, runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
 import type { AgentExecutorDeps, AgentExecutorHooks } from "@/lib/agent/executor-types"
 import type { PeerReviewCheckpointData } from "@/lib/agent/peer-review-checkpoint"
 import type { ActiveProviderConfig, ChatHistoryEntry } from "@/lib/agent/planner"
+import { createCallMeter } from "@/lib/billing/call-meter"
+import { isHostedMode } from "@/lib/deployment-mode"
 import { createTokenUsageRecorder } from "@/lib/billing/token-audit"
 
 export type AgentRunInput = {
@@ -20,6 +23,8 @@ export type AgentRunInput = {
   activeProvider: ActiveProviderConfig
   jobId?: string
   executionAttempt?: number
+  workerGeneration?: number
+  legacySettlement?: boolean
   interventionSessionId?: string
   checkpoint?: AgentExecutorDeps["checkpoint"]
   peerReviewCheckpoint?: PeerReviewCheckpointData | null
@@ -54,7 +59,7 @@ export async function runAgentOnServer(
   // One span per execution attempt, including retrieval, stream consumption
   // and billing. Queue wait and client transport are outside this boundary.
   input.signal?.throwIfAborted()
-  const limit = input.userId && input.projectId ? projectLookupLimit(input.userInput) : 0
+  const limit = !input.localOnly && input.userId && input.projectId ? projectLookupLimit(input.userInput) : 0
   return traced("agent.run", {
     queued: !!input.jobId, resumed: !!(input.checkpoint?.nodes?.length || input.checkpoint?.completed.size || input.peerReviewCheckpoint),
     projectRetrieval: limit > 0,
@@ -66,17 +71,29 @@ async function executeAgent(input: AgentRunInput, limit: number, hooks?: AgentEx
   const runtimeKeys = restrictModelKeys(mergeRuntimeKeysForServer(input.runtimeKeys, envKeys), input.allowedProviders ?? [])
   const billingRecorder = input.userId ? createTokenUsageRecorder(input.userId, input.jobId, input.executionAttempt) : null
 
-  const projectSources = limit && input.userId && input.projectId
-    ? await (await import("@/lib/retrieval/hybrid-search")).hybridSearch({
-        userId: input.userId, projectId: input.projectId, query: input.userInput, limit, signal: input.signal, localOnly: input.localOnly,
+  const projectSources = !input.localOnly && input.userId && input.projectId
+    ? await prepareProjectEvidence({
+        userId: input.userId, projectId: input.projectId, query: input.userInput, limit, signal: input.signal,
+        checkpoint: input.checkpoint, legacyReview: !!input.peerReviewCheckpoint,
       }) : undefined
   input.signal?.throwIfAborted()
+  const meter = input.userId && billingRecorder ? createCallMeter({
+    userId: input.userId, jobId: input.jobId, executionAttempt: input.executionAttempt,
+    workerGeneration: input.workerGeneration, hosted: isHostedMode(), legacySettlement: input.legacySettlement,
+    maxOutputTokens: input.inference?.maxTokens ?? 1024,
+    signal: input.signal,
+  }, payload => traced("llm.usage", {
+    model: payload.modelUsed, inputTokens: payload.inputTokens, outputTokens: payload.outputTokens,
+    measurement: payload.measurement ?? "missing", ttftMs: payload.ttftMs ?? undefined,
+  }, async () => billingRecorder.record(payload))) : undefined
   const executor = new AgentExecutor(
     {
       localFileTool: createFileTool(),
       projectSources,
       scholarlySearch: process.env.SCHOLARLY_SEARCH === "0" ? undefined : searchScholarlySources,
-      routeModel: createModelPolicy(runtimeKeys, input.signal, input.organizationId ?? input.userId),
+      routeModel: createModelPolicy(runtimeKeys, input.signal, input.organizationId ?? input.userId, meter),
+      perCallMetering: !!meter,
+      meteredSearch: meter?.search,
       userId: input.userId,
       activeProvider: input.activeProvider,
       jobId: input.jobId,
@@ -103,9 +120,18 @@ async function executeAgent(input: AgentRunInput, limit: number, hooks?: AgentEx
     hooks
   )
 
-  try {
-    return await executor.run(input.userInput, input.planRetryMessage ? { planRetryMessage: input.planRetryMessage } : undefined)
-  } finally {
+  const assertAccounting = () => {
+    meter?.assertHealthy()
     billingRecorder?.assertHealthy()
   }
+  const result = await executor.run(input.userInput, input.planRetryMessage ? { planRetryMessage: input.planRetryMessage } : undefined)
+    .catch((error: unknown) => {
+      // Preserve an explicit generation failure. Never allow approval or automatic re-planning on a lost receipt.
+      if (!(error instanceof IncompleteOutputError || error instanceof ModelPolicyError || input.signal?.aborted)) {
+        assertAccounting()
+      }
+      throw error
+    })
+  assertAccounting()
+  return result
 }

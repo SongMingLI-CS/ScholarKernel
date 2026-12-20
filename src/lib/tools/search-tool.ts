@@ -367,6 +367,7 @@ export function createAcademicSearchTool(input: {
   tavilyApiKey?: string
   serperApiKey?: string
   onLog?: (line: string) => void
+  meteredSearch?: import("@/lib/billing/call-meter").MeteredSearch
   onUsage?: (provider: AcademicSearchProvider, query: string, resultChars: number) => void | Promise<void>
 }) {
   return tool({
@@ -394,7 +395,9 @@ export function createAcademicSearchTool(input: {
       input.onLog?.("检索学术文献…")
       const runOne = async (q: string) => {
         if (provider === "scholarly") return input.scholarlySearch!(q, n)
-        const hits = provider === "tavily" ? await tavilySearch(tavilyKey, q, n) : await serperSearch(serperKey, q, n)
+        const search = () => provider === "tavily" ? tavilySearch(tavilyKey, q, n) : serperSearch(serperKey, q, n)
+        if (input.meteredSearch) return input.meteredSearch(provider, q, search)
+        const hits = await search()
         const resultChars = hits.reduce((sum, hit) => sum + (hit.title?.length ?? 0) + (hit.snippet?.length ?? 0), 0)
         await input.onUsage?.(provider, q, resultChars)
         return hits

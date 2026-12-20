@@ -15,7 +15,8 @@ vi.mock("@/lib/auth-user", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    $queryRaw: vi.fn(),
+    $queryRaw: vi.fn(async () => [{ id: "conv-1" }]),
+    agentJob: { count: vi.fn(async () => 0) },
     $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     conversation: {
       findFirst,

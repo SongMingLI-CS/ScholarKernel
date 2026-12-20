@@ -57,7 +57,7 @@ describe("agent jobs HTTP workflow", () => {
       await expect(response.json()).resolves.toEqual({
         jobId: "job-one", status: "pending", streamUrl: "/scholar/api/agent/jobs/job-one/stream",
       })
-      expect(state.submit).toHaveBeenCalledWith("user-a", expect.objectContaining({ userInput: body.userInput }), "abc")
+      expect(state.submit).toHaveBeenCalledWith("user-a", expect.objectContaining({ userInput: body.userInput }), "abc", null)
       expect(state.run).not.toHaveBeenCalled()
       await state.after.mock.calls[0]?.[0]()
       expect(state.enqueue).toHaveBeenCalledWith({ id: "job-one", executionAttempt: 1, eventSequence: 0 }, "run_job")
@@ -142,7 +142,7 @@ describe("agent jobs HTTP workflow", () => {
     const result = await resume(req, context)
     expect(result.status).toBe(202)
     expect(await result.json()).toMatchObject({ jobId: "job-one", status: "pending", attempt: 2, afterSeq: 8 })
-    expect(state.resume).toHaveBeenCalledWith("job-one", "user-a")
+    expect(state.resume).toHaveBeenCalledWith("job-one", "user-a", undefined, null)
     await state.after.mock.calls[0]?.[0]()
     expect(state.enqueue).toHaveBeenCalledWith({ id: "job-one", executionAttempt: 2, eventSequence: 8 }, "resume_job")
   })

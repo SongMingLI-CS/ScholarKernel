@@ -32,6 +32,8 @@ function redirectBody(overrides: Record<string, unknown>) {
     sessionId: "job-1",
     jobId: "job-1",
     nodeId: LEGIT[0]!.id,
+    approvalId: "question-1",
+    attempt: 1,
     action: "redirect",
     instruction: "重点重写第三章",
     workflowNodes: LEGIT,
@@ -42,11 +44,23 @@ function redirectBody(overrides: Record<string, unknown>) {
 describe("干预路由的拓扑入参校验", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    tx.agentJob.updateManyAndReturn.mockResolvedValue([{ id: "job-1", eventSequence: 7, executionAttempt: 1 }])
-    tx.humanIntervention.findFirst.mockResolvedValue({
-      id: "question-1", jobId: "job-1", userId: "user-alice", attempt: 1,
-      stepKey: "peer_review:decision", createdAt: new Date(),
+    const now = new Date("2026-01-01T00:01:00Z")
+    const deadline = new Date("2026-01-01T00:02:00Z")
+    tx.$queryRaw.mockImplementation(async (parts: TemplateStringsArray) => {
+      const sql = parts.join("?")
+      if (sql.includes("set_config(")) return []
+      if (sql.includes('FROM "AgentJob"') && sql.includes("FOR UPDATE")) {
+        return [{ executionAttempt: 1, executionDeadline: deadline }]
+      }
+      if (sql.includes('FROM "HumanIntervention"') && sql.includes("FOR UPDATE")) {
+        return [{ id: "question-1", attempt: 1, stepKey: "peer_review:decision",
+          createdAt: new Date("2026-01-01T00:00:00Z"), expiresAt: deadline }]
+      }
+      if (sql.includes("clock_timestamp()")) return [{ now }]
+      throw new Error("Unexpected approval query")
     })
+    tx.agentJob.updateManyAndReturn.mockResolvedValue([{ id: "job-1", eventSequence: 7, executionAttempt: 1, workerGeneration: 1 }])
+    tx.humanIntervention.findFirst.mockResolvedValue({ id: "previous-question" })
     tx.agentJobStep.findUnique.mockResolvedValue({ output: LEGIT })
   })
 
@@ -82,6 +96,25 @@ describe("干预路由的拓扑入参校验", () => {
     const dup = [LEGIT[0], { ...LEGIT[1], id: LEGIT[0]!.id }]
     const res = await post(redirectBody({ workflowNodes: dup }))
     expect(res.status).toBe(400)
+  })
+
+  it("拒绝旧问题和跨轮次确认，首轮重复出现同一节点也不能省略身份", async () => {
+    for (const body of [{ approvalId: "stale" }, { attempt: 2 }, { attempt: undefined, approvalId: undefined }]) {
+      expect((await post(redirectBody(body))).status).toBe(404)
+    }
+    expect(tx.agentJob.updateManyAndReturn).not.toHaveBeenCalled()
+  })
+
+  it("没有同名旧问题的第一轮允许旧客户端确认，并使用锁后的数据库时刻", async () => {
+    tx.humanIntervention.findFirst.mockResolvedValueOnce(null)
+    expect((await post(redirectBody({ attempt: undefined, approvalId: undefined }))).status).toBe(200)
+    expect(tx.humanIntervention.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "question-1", status: "pending" },
+      data: expect.objectContaining({ resolvedAt: new Date("2026-01-01T00:01:00Z") }),
+    }))
+    const queries = tx.$queryRaw.mock.calls.map(([q]) => q.join("?"))
+    expect(queries).toEqual([expect.stringContaining("set_config("), expect.stringContaining('FROM "AgentJob"'),
+      expect.stringContaining('FROM "HumanIntervention"'), expect.stringContaining("clock_timestamp()")])
   })
 
   it("合法拓扑照常通过，且落库的是归一化后的节点", async () => {

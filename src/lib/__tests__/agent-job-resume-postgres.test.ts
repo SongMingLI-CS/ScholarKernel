@@ -52,7 +52,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("reuses a paid reviewer after 
     willFail = false
     review.mockClear()
     const artifactId = `agent-${job.id}`
-    await prisma.document.create({ data: { id: artifactId, conversationId: conversation.id, title: "Existing Canvas" } })
+    await prisma.document.create({ data: { id: artifactId, conversationId: conversation.id, title: "Existing Canvas", content: "Edited before retry" } })
     await executeAgentJob(job.id, 2)
     await expect(prisma.agentJob.findUniqueOrThrow({ where: { id: job.id } })).resolves.toMatchObject({
       status: "waiting_approval", executionAttempt: 2, quotaHoldTokens: expect.any(Number),
@@ -60,7 +60,11 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("reuses a paid reviewer after 
     await expect(gate.getPendingApproval(job.id, "another-user")).resolves.toBeNull()
     const pending = await gate.getPendingApproval(job.id, userId)
     expect(pending).toMatchObject({ status: "pending", nodeId: "peer-r3" })
-    const decision = { jobId: job.id, userId, nodeId: pending!.nodeId, action: "approve" as const }
+    const legacy = { jobId: job.id, userId, nodeId: pending!.nodeId, action: "approve" as const }
+    const decision = { ...legacy, approvalId: pending!.id, attempt: pending!.attempt }
+    await expect(gate.decideApproval(legacy)).resolves.toBeNull()
+    await expect(gate.decideApproval({ ...decision, attempt: 1 })).resolves.toBeNull()
+    await expect(gate.decideApproval({ ...decision, approvalId: "stale" })).resolves.toBeNull()
     await expect(gate.decideApproval({ ...decision, userId: "another-user" })).resolves.toBeNull()
     await expect(gate.decideApproval({ ...decision, nodeId: "wrong" })).resolves.toBeNull()
     const approvals = await Promise.all([gate.decideApproval(decision), gate.decideApproval(decision)])
@@ -72,9 +76,16 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("reuses a paid reviewer after 
     expect(planner).toHaveBeenCalledTimes(1)
     expect(review.mock.calls.map(([arg]) => arg.personaId)).toEqual(["innovation_scout", "area_chair"])
     expect(await prisma.message.count({ where: { conversationId: conversation.id } })).toBe(2)
-    expect(await prisma.document.count({ where: { conversationId: conversation.id } })).toBe(1)
+    expect(await prisma.document.count({ where: { conversationId: conversation.id } })).toBe(2)
     await expect(prisma.document.findUnique({ where: { id: artifactId } })).resolves.toMatchObject({
-      content: expect.stringContaining("Final methods assessment"),
+      content: "Edited before retry", title: "Existing Canvas",
+    })
+    const publication = await prisma.document.findFirstOrThrow({ where: {
+      conversationId: conversation.id, id: { not: artifactId },
+    } })
+    expect(publication.content).toContain("Final methods assessment")
+    await expect(prisma.message.findFirst({ where: { conversationId: conversation.id, role: "assistant" } })).resolves.toMatchObject({
+      metadata: { canvas: { documentId: publication.id, generatedVersion: 1 } },
     })
     const completed = await prisma.agentJobStep.findMany({ where: { jobId: job.id, status: "done" } })
     expect(completed).toEqual(expect.arrayContaining([
@@ -120,6 +131,12 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("rejects competing versions an
     const rows = await prisma.agentJobStep.findMany({ where: { jobId: job.id } })
     expect(rows).toEqual([expect.objectContaining({ status: "done", attempt: 1, version: 2, output: { winner: writes[0] === 2 ? "first" : "second" } })])
     await expect(prisma.agentJob.findUniqueOrThrow({ where: { id: job.id } })).resolves.toMatchObject({ status: "running", executionAttempt: 2 })
+    await failStreamJob(job.id, "second failure", 2)
+    await expect(resumeAgentJob(job.id, userId, 1)).rejects.toMatchObject({ status: 409 })
+    await expect(prisma.agentJob.findUniqueOrThrow({ where: { id: job.id } })).resolves.toMatchObject({
+      status: "error", executionAttempt: 2, quotaHoldTokens: 0,
+    })
+    await expect(resumeAgentJob(job.id, userId, 2)).resolves.toMatchObject({ executionAttempt: 3 })
   } finally {
     await prisma.user.deleteMany({ where: { id: userId } })
     await prisma.$disconnect()

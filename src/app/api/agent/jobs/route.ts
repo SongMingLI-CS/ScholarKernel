@@ -1,3 +1,4 @@
+import { ReservationRequired } from "@/lib/billing/reservation"
 import { traced } from "@/lib/trace"
 import { enforceRateLimit } from "@/lib/rate-limit"
 import { after } from "next/server"
@@ -30,9 +31,9 @@ async function handle(req: Request) {
   const input = parseJobSubmission(read.text)
   if (!input) return jsonError("Invalid agent job configuration", 400)
 
-  if (!canDispatchAgentJobs()) return jsonError("Agent worker queue is not configured", 503)
+  if (!canDispatchAgentJobs()) return jsonError("JobQueueDisabled", 503)
   try {
-    const job = await submitAgentJob(userId, input, key)
+    const job = await submitAgentJob(userId, input, key, req.headers.get("X-Scholar-Reservation"))
     // Idempotent submission may find a job already requeued after a takeover.
     if (job.status === "pending") after(() => dispatchAgentJob({
       id: job.id, executionAttempt: job.executionAttempt, eventSequence: job.eventSequence,
@@ -41,6 +42,9 @@ async function handle(req: Request) {
     const response: JobAccepted = { jobId: job.id, status: job.status, streamUrl: appPath(`/api/agent/jobs/${job.id}/stream`) }
     return jsonOk(response, { status: 202, headers: { "Cache-Control": "no-store" } })
   } catch (error) {
+    if (error instanceof ReservationRequired) return jsonOk({
+      error: "ReservationRequired", reservation: error.reservation,
+    }, { status: 428, headers: { "Cache-Control": "private, no-store" } })
     if (error instanceof QuotaExceededError) return jsonQuotaExceeded(error.message)
     if (error instanceof AgentJobRequestError) return jsonError(error.message, error.status)
     console.error("[agent jobs] submission failed")

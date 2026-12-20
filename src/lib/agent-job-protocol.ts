@@ -24,6 +24,7 @@ export type JobAccepted = {
 }
 
 export type JobResult = {
+  citation?: import("@/lib/tools/citation-verifier").CitationSummary
   final: string
   nodes: WorkflowNode[]
   sources: AcademicSearchHit[]

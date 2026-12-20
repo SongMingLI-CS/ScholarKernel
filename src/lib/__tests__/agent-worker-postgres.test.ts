@@ -1,3 +1,4 @@
+import { reservationFor, reservationHeader } from "../billing/reservation"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import type { AgentRunInput } from "@/lib/agent-server-run"
@@ -176,6 +177,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")(
   "retains a single hosted hold across takeover and expires jobs past their hard deadline",
   async () => {
     vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
     const { prisma } = await import("@/lib/prisma")
     const { creditBalance } = await import("@/lib/billing/ledger")
     const { recordTokenUsage } = await import("@/lib/billing/token-audit")
@@ -186,7 +188,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")(
     try {
       await creditBalance({ userId, amountMicroUsd: 1_000_000n, idempotencyKey: "test:" + userId, type: "grant" })
       const input = { userInput: "recover review", provider: { providerId: "openai" as const, model: "gpt-4o" } }
-      const { id } = await submitAgentJob(userId, input, null)
+      const { id } = await submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
       await claimAgentJob(id, 1)
       await recordTokenUsage({
         userId, jobId: id, executionAttempt: 1, idempotencyKey: "usage:" + id,
@@ -204,7 +206,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")(
         expect.objectContaining({ type: "reserve", executionAttempt: 1 }),
         expect.objectContaining({ type: "settle", executionAttempt: 1, amountMicroUsd: -200n }),
       ]))
-      const timeout = await submitAgentJob(userId, input, null)
+      const timeout = await submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
       await claimAgentJob(timeout.id, 1)
       await prisma.agentJob.update({
         where: { id: timeout.id }, data: { workerLeaseUntil: new Date(0), executionDeadline: new Date(0) },
@@ -230,6 +232,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
     vi.stubEnv("REDIS_URL", url)
     vi.stubEnv("AGENT_INLINE_EXECUTION", "")
     vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
     vi.stubEnv("OPENAI_API_KEY", "synthetic-secret")
     const { prisma } = await import("@/lib/prisma")
     const store = await import("@/lib/agent-job-store")
@@ -250,7 +253,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
       const { id: conversationId } = await prisma.conversation.create({ data: { userId } })
       const { id, executionDeadline } = await store.submitAgentJob(userId, {
         conversationId, assistantMessageId, userInput: "write notes", provider: { providerId: "openai", model: "gpt-4o" },
-      }, "recovery")
+      }, "recovery", reservationHeader(reservationFor("write notes", { providerId: "openai", model: "gpt-4o" }, {}, 1)))
       fault.jobId = id
       fault.remaining = 3
       run.mockClear()
@@ -289,6 +292,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
       await prisma.agentJob.update({ where: { id }, data: { workerLeaseUntil: new Date(0) } })
       await Promise.all([reconcileJobs(userId), reconcileJobs(userId)])
       expect(await store.finishAgentJob(id, null, 1, 0)).toBeNull()
+      vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "") // Billing pauses must not block a committed handoff.
       worker = startAgentWorker(url)
       await vi.waitFor(async () => {
         expect(await prisma.agentJob.findUnique({ where: { id } })).toMatchObject({
@@ -323,6 +327,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
   "clears staged results on cancellation or timeout and keeps dispatch moving past a failed expiry",
   async () => {
     vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
     const url = process.env.SCHOLAR_TEST_AGENT_REDIS_URL!
     vi.stubEnv("REDIS_URL", url)
     vi.stubEnv("AGENT_INLINE_EXECUTION", "")
@@ -339,9 +344,9 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
     const worker = startAgentWorker(url)
     try {
       await creditBalance({ userId, amountMicroUsd: 2_000_000n, idempotencyKey: "test:" + userId, type: "grant" })
-      const cancelled = await store.submitAgentJob(userId, input, null)
-      const expired = await store.submitAgentJob(userId, input, null)
-      const pending = await store.submitAgentJob(userId, input, null)
+      const cancelled = await store.submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
+      const expired = await store.submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
+      const pending = await store.submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
       for (const { id } of [cancelled, expired]) {
         await store.claimAgentJob(id, 1)
         await store.stageAgentJobResult(id, { final: "unpublished", nodes: [], sources: [] }, 1)
@@ -378,4 +383,174 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_A
       vi.unstubAllEnvs()
     }
   }, 15_000,
+)
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1").each([false, true])(
+  "settles without publishing or replaying unverified staged output (hosted %s)",
+  async hosted => {
+    vi.stubEnv("SCHOLAR_HOSTED_MODE", hosted ? "1" : "0")
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
+    const { prisma } = await import("@/lib/prisma")
+    const store = await import("@/lib/agent-job-store")
+    const { executeAgentJob } = await import("@/lib/agent-job-runner")
+    const { creditBalance } = await import("@/lib/billing/ledger")
+    const { recordTokenUsage } = await import("@/lib/billing/token-audit")
+    const userId = randomUUID()
+    await prisma.user.create({ data: { id: userId } })
+    try {
+      if (hosted) await creditBalance({ userId, amountMicroUsd: 2_000_000n, idempotencyKey: "test:" + userId, type: "grant" })
+      const { id: conversationId } = await prisma.conversation.create({ data: { userId } })
+      const provider = { providerId: "openai" as const, model: "gpt-4o" }
+      const userInput = "fixture"
+      run.mockClear()
+      for (const pendingResult of [
+        { final: '<scholar-canvas title="legacy">not verified</scholar-canvas>', nodes: [], sources: [] },
+        { completionVersion: 1, final: "   ", nodes: [], sources: [] },
+        { completionVersion: 2, final: "unrecognized", nodes: [], sources: [] },
+      ]) {
+        const assistantMessageId = randomUUID()
+        const { id } = await store.submitAgentJob(userId, { userInput, provider, conversationId, assistantMessageId },
+          null, hosted ? reservationHeader(reservationFor(userInput, provider, {}, 1)) : null)
+        await recordTokenUsage({
+          userId, jobId: id, executionAttempt: 1, idempotencyKey: "provider:" + id,
+          modelUsed: provider.model, inputTokens: 40, outputTokens: 10,
+        })
+        await prisma.agentJob.update({ where: { id }, data: { pendingResult } })
+        await executeAgentJob(id, 1, 0)
+        await executeAgentJob(id, 1, 0)
+        expect(await prisma.agentJob.findUnique({ where: { id } })).toMatchObject({
+          status: "error", result: null, pendingResult: null, errorMessage: "UnverifiedCompletion", quotaHoldTokens: 0,
+        })
+        expect(await store.readJobEvents(id, 0)).toMatchObject([{ type: "error", payload: { message: "UnverifiedCompletion" } }])
+        expect((await prisma.message.findUniqueOrThrow({ where: { id: assistantMessageId } })).content).toContain("无法确认")
+        expect(await prisma.document.count({ where: { conversationId } })).toBe(0)
+        await expect(store.resumeAgentJob(id, userId, 1)).rejects.toMatchObject({ status: 409 })
+        if (hosted) expect(await prisma.billingLedger.count({ where: { jobId: id, type: "settle" } })).toBe(1)
+      }
+      expect(run).not.toHaveBeenCalled()
+      if (hosted) expect(await prisma.userBilling.findUnique({ where: { userId } })).toMatchObject({
+        balanceMicroUsd: 1_999_400n, heldMicroUsd: 0n,
+      })
+    } finally {
+      await prisma.user.deleteMany({ where: { id: userId } })
+      await prisma.$disconnect()
+      vi.unstubAllEnvs()
+    }
+  },
+)
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1").each([
+  ["withdrawn provider", "ProviderNotAllowed"],
+  ["disabled billing", "HostedChargesPaused"],
+  ["changed price", "BillingTermsChanged"],
+  ["mismatched worker", "BillingTermsChanged"],
+] as const)("checks %s after approval and closes the original hold without another call", async (scenario, reason) => {
+  vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+  vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
+  const { prisma } = await import("@/lib/prisma")
+  const store = await import("@/lib/agent-job-store")
+  const { executeAgentJob } = await import("@/lib/agent-job-runner")
+  const { creditBalance } = await import("@/lib/billing/ledger")
+  const { recordTokenUsage } = await import("@/lib/billing/token-audit")
+  const gate = await import("@/lib/agent-intervention")
+  const userId = randomUUID()
+  await prisma.user.create({ data: { id: userId } })
+  try {
+    run.mockClear()
+    await creditBalance({ userId, amountMicroUsd: 2_000_000n, idempotencyKey: "test:" + userId, type: "grant" })
+    const provider = { providerId: "openai" as const, model: "gpt-4o" }
+    const userInput = "fixture"
+    const quote = reservationFor(userInput, provider, {}, 1)
+    const { id } = await store.submitAgentJob(userId, { userInput, provider }, null, reservationHeader(quote))
+    await store.claimAgentJob(id, 1)
+    await recordTokenUsage({
+      userId, jobId: id, executionAttempt: 1, idempotencyKey: "provider:" + id,
+      modelUsed: provider.model, inputTokens: 40, outputTokens: 10,
+    })
+    await gate.suspendForApproval(id, userId, 1, "peer_review:decision", {
+      sessionId: id, nodeId: "chair", status: "pending_approval", reason: "fixture",
+    })
+    const approval = await gate.getPendingApproval(id, userId)
+    expect(approval).toBeTruthy()
+    if (scenario === "withdrawn provider") {
+      await prisma.organization.update({ where: { id: userId }, data: { allowedProviders: ["google"] } })
+    } else if (scenario === "changed price") {
+      await prisma.agentJob.update({ where: { id }, data: {
+        runConfig: { meteringVersion: 1, reservation: { ...quote, priceVersion: "previous" } },
+      } })
+    } else if (scenario === "disabled billing") vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "")
+    else vi.stubEnv("SCHOLAR_HOSTED_MODE", "0")
+    const decision = await gate.decideApproval({
+      jobId: id, userId, nodeId: "chair", approvalId: approval!.id, attempt: 1, action: "approve",
+    })
+    const next = decision!.job
+    await executeAgentJob(id, 1, next.eventSequence, next.workerGeneration)
+    expect(run).not.toHaveBeenCalled()
+    expect(await prisma.agentJob.findUnique({ where: { id } })).toMatchObject({
+      status: "error", result: null, errorMessage: reason, executionAttempt: 1,
+    })
+    expect(await prisma.userBilling.findUnique({ where: { userId } })).toMatchObject({
+      balanceMicroUsd: 1_999_800n, heldMicroUsd: 0n,
+    })
+    expect(await prisma.billingLedger.count({ where: { jobId: id, type: "settle" } })).toBe(1)
+  } finally {
+    await prisma.user.deleteMany({ where: { id: userId } })
+    await prisma.$disconnect()
+    vi.unstubAllEnvs()
+  }
+})
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1" && !!process.env.SCHOLAR_TEST_AGENT_REDIS_URL)(
+  "delivers the fourth page behind 300 deferred jobs with two scanners and real BullMQ consumers", async () => {
+    const url = process.env.SCHOLAR_TEST_AGENT_REDIS_URL!
+    vi.stubEnv("REDIS_URL", url)
+    vi.stubEnv("AGENT_INLINE_EXECUTION", "")
+    const { prisma } = await import("@/lib/prisma")
+    const queue = await import("@/lib/agent-queue")
+    const { closeJobEventBus } = await import("@/lib/job-event-bus")
+    const { createReconciler, startAgentWorker } = await import("@/worker/agent-worker")
+    const userId = randomUUID()
+    const ids = Array.from({ length: 307 }, (_, i) => userId + "-" + String(i).padStart(3, "0"))
+    const blocked = new Set(ids.slice(0, 300))
+    const seen = new Set<string>()
+    const send = queue.tryDispatchAgentJob
+    const dispatch = vi.spyOn(queue, "tryDispatchAgentJob").mockImplementation(async (job, task) => {
+      seen.add(job.id)
+      return blocked.has(job.id) ? false : send(job, task)
+    })
+    const left = createReconciler()
+    let right = createReconciler()
+    const workers = [startAgentWorker(url), startAgentWorker(url)]
+    try {
+      await prisma.user.create({ data: { id: userId } })
+      const executionDeadline = new Date(Date.now() + 120_000)
+      await prisma.agentJob.createMany({ data: ids.map(id => ({
+        id, userId, input: "fixture", executionDeadline, runConfig: { meteringVersion: 1 },
+        provider: { providerId: "openai", model: "mock" },
+      })) })
+      run.mockClear()
+      for (let page = 0; page < 4; page++) {
+        if (page === 2) right = createReconciler()
+        await Promise.all([left(userId), right(userId)])
+      }
+      expect(seen.size).toBe(ids.length)
+      const completed = async () => prisma.agentJob.count({ where: { userId, status: "done" } })
+      await vi.waitFor(async () => expect(await completed()).toBe(7), { timeout: 8000 })
+      expect(run).toHaveBeenCalledTimes(7)
+      // A previously obstructed urgent row must still be revisited after the wrap.
+      blocked.delete(ids[0])
+      await Promise.all([left(userId), right(userId)])
+      await vi.waitFor(async () => expect(await completed()).toBe(8), { timeout: 8000 })
+      expect(run).toHaveBeenCalledTimes(8)
+      expect(await prisma.agentJobEvent.count({ where: { job: { userId }, type: "done" } })).toBe(8)
+    } finally {
+      dispatch.mockRestore()
+      await Promise.all(workers.map(worker => worker.close()))
+      await queue.closeAgentQueue()
+      closeJobEventBus()
+      await prisma.user.deleteMany({ where: { id: userId } })
+      await prisma.$disconnect()
+      vi.unstubAllEnvs()
+    }
+  }, 25_000,
 )

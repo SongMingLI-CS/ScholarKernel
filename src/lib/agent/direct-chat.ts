@@ -3,14 +3,12 @@ import { ACADEMIC_OUTPUT_DISCIPLINE } from "@/lib/agent/planner"
 import type { AgentExecutorDeps, AgentExecutorHooks, LlmHistoryMessage } from "@/lib/agent/executor-types"
 import {
   buildGenModelForActiveProvider,
-  buildReasoningOutputTokenBudget,
   consumeStreamTextOutput,
   keyForActiveProvider,
   llmCallSettings,
   logLlmCallFailure,
   normalizeModelId,
   providerSelfIntro,
-  type StreamTextCallExtras,
 } from "@/lib/agent/llm-utils"
 import { recordLlmUsageAsync } from "@/lib/billing/token-usage-bridge"
 
@@ -28,14 +26,14 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
   const { deps, hooks, userInput, buildConversationMessages, runtimeKeys, inference } = ctx
   const active = deps.activeProvider
   const apiKey = (keyForActiveProvider(runtimeKeys, active.providerId) ?? "").trim()
-  normalizeModelId(active.providerId, active.model)
 
   if (active.providerId !== "ollama" && !apiKey) throw new Error("MissingApiKey")
   const base = buildGenModelForActiveProvider(active, runtimeKeys, undefined, deps.signal)
-  const model = deps.routeModel?.("direct_chat", base) ?? base
+  const model = deps.routeModel?.("direct_chat", base, active.providerId) ?? base
 
   const sys = [
     providerSelfIntro(active),
+    deps.localOnly ? "仅根据本次粘贴的文本和对话历史回答。未执行检索或外部工具，不得声称检索过论文。" : "",
     "",
     "当前为 DIRECT_CHAT 模式：无子任务拓扑、不要输出 JSON 任务数组或 ```json 围栏。",
     "messages 含完整对话历史；请结合上一轮 assistant 内容回答（如用户要求总结上一篇论文）。",
@@ -47,7 +45,7 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
   hooks.onDirectChatStart?.()
 
   const chatMessages = buildConversationMessages(userInput, userInput.trim())
-  const llmOpts = llmCallSettings(deps.signal)
+  const llmOpts = llmCallSettings(deps.signal, deps.inference?.maxTokens)
 
   let streamed: Awaited<ReturnType<typeof streamText>>
   try {
@@ -57,8 +55,6 @@ export async function streamDirectChat(ctx: DirectChatContext): Promise<string> 
       system: sys,
       messages: chatMessages,
       ...llmOpts,
-      maxOutputTokens: buildReasoningOutputTokenBudget(inference.maxTokens),
-      ...({ experimental_continueOnLimit: true } satisfies StreamTextCallExtras),
       onFinish: () => {
         hooks.onStreamFlush?.({ reason: "stream-finished" })
       },

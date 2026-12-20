@@ -36,6 +36,7 @@ export async function POST(req: Request) {
     return jsonError("Invalid body: userInput and provider required", 400)
   }
 
+  if (body.localOnly) return jsonError("Local text runs in the browser", 400)
   if (body.runtimeKeys !== undefined) return jsonError("Provider keys are managed by the server", 400)
   const provider = { providerId: body.provider.providerId, model: body.provider.model }
   if (body.provider.providerId === "ollama") {

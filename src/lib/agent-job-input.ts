@@ -1,8 +1,9 @@
 import { z } from "zod"
 import type { JobSubmission } from "@/lib/agent-job-protocol"
 
-const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-const providers = z.enum(["openai", "anthropic", "google", "deepseek_openai_compat", "ollama"])
+export const jobIdentifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+export const jobProviders = ["openai", "anthropic", "google", "deepseek_openai_compat", "ollama"] as const
+const providers = z.enum(jobProviders)
 const jobSchema = z.object({
   userInput: z.string().trim().min(1).max(200_000),
   provider: z.object({
@@ -20,10 +21,10 @@ const jobSchema = z.object({
   }).optional(),
   planRetryMessage: z.string().max(8000).optional(),
   localOnly: z.literal(false).optional(),
-  projectId: id.optional(),
-  conversationId: id.optional(),
-  assistantMessageId: id.optional(),
-  userMessageId: id.optional(),
+  projectId: jobIdentifier.optional(),
+  conversationId: jobIdentifier.optional(),
+  assistantMessageId: jobIdentifier.optional(),
+  userMessageId: jobIdentifier.optional(),
   lang: z.enum(["zh", "en"]).optional(),
 }).strict().refine((input) =>
   Boolean(input.conversationId) === Boolean(input.assistantMessageId) &&

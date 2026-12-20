@@ -347,13 +347,10 @@ export async function validateProvider(
         const c = classifyOllamaError(e)
         console.log("[Ollama] Connection probe failed", {
           kind: c.isConnRefused ? "ECONNREFUSED" : c.isCorsLike ? "CORS_OR_FETCH_FAILED" : "UNKNOWN",
-          code: c.code,
-          message: c.msg,
-          error: e,
-          ctx,
+          provider: "ollama",
         })
       } else if (ctx?.label) {
-        console.error(`[ProviderProbe] ${ctx.label} failed`, e)
+        console.error("[ProviderProbe] request failed", { provider: ctx.label })
       }
 
       return { ok: false, latencyMs, kind: isCorsLike ? "cors" : "unknown", detail: msg }
@@ -388,7 +385,6 @@ export async function validateProvider(
       }
       throw e
     }
-    const requestModel = providerId === "deepseek_openai_compat" ? "deepseek-chat" : model
     const raw = base || (providerId === "openai" ? "https://api.openai.com/v1" : "https://api.deepseek.com/v1")
     const b = maybeProxyBaseUrl(providerId, raw)
     return await wrap(
@@ -400,7 +396,7 @@ export async function validateProvider(
             signal: opts?.signal,
             headers: bearerAuthHeaders(apiKey),
             body: JSON.stringify({
-              model: requestModel,
+              model,
               max_tokens: 1,
               stream: false,
               messages: [{ role: "user", content: "ping" }],
@@ -517,9 +513,8 @@ export function mergeAbortSignals(
   return controller.signal
 }
 
-function warnSkippedStreamChunk(label: string, chunk: unknown, err?: unknown) {
-  if (err !== undefined) console.warn(`跳过未知流片段 (${label}):`, chunk, err)
-  else console.warn(`跳过未知流片段 (${label}):`, chunk)
+function warnSkippedStreamChunk(label: string) {
+  console.warn("[gateway] skipped malformed stream event", label)
 }
 
 async function* readNdjsonStream(res: Response): TextStream {
@@ -656,24 +651,21 @@ async function* generateOllamaStream(input: GenerateStreamInput): TextStream {
   for await (const line of readNdjsonStream(res)) {
     try {
       const json = JSON.parse(line) as {
-        message?: { content?: string; reasoning?: string; reasoning_content?: string }
+        message?: { content?: string }
         done?: boolean
       }
-      const delta =
-        json.message?.content ??
-        json.message?.reasoning ??
-        json.message?.reasoning_content ??
-        ""
+      const delta = json.message?.content
       if (delta) yield delta
       if (json.done) break
-    } catch (e) {
-      warnSkippedStreamChunk("ollama-ndjson", line, e)
+    } catch {
+      warnSkippedStreamChunk("ollama-ndjson")
     }
   }
 }
 
 async function* generateOpenAICompatStream(input: GenerateStreamInput): TextStream {
-  const rawBase = normalizeBaseUrl(input.provider.baseUrl) || "https://api.openai.com/v1"
+  const rawBase = normalizeBaseUrl(input.provider.baseUrl) || (input.provider.providerId === "deepseek_openai_compat"
+    ? "https://api.deepseek.com/v1" : "https://api.openai.com/v1")
   const base = maybeProxyBaseUrl(input.provider.providerId, rawBase)
   const url = openAICompatChatCompletionsUrl(base)
   const pid = input.provider.providerId
@@ -681,7 +673,7 @@ async function* generateOpenAICompatStream(input: GenerateStreamInput): TextStre
   const apiKey = resolveCloudApiKey(pid, input.apiKey)
 
   const body: Record<string, unknown> = {
-    model: pid === "deepseek_openai_compat" ? "deepseek-chat" : input.provider.model,
+    model: input.provider.model,
     messages: input.messages,
     stream: true,
     temperature: input.temperature,
@@ -704,7 +696,7 @@ async function* generateOpenAICompatStream(input: GenerateStreamInput): TextStre
     try {
       const json = JSON.parse(data) as {
         choices?: Array<{
-          delta?: { content?: string | null; reasoning_content?: string | null; tool_calls?: unknown }
+          delta?: { content?: string | null; tool_calls?: unknown }
           finish_reason?: string | null
         }>
         references?: unknown
@@ -712,16 +704,14 @@ async function* generateOpenAICompatStream(input: GenerateStreamInput): TextStre
       }
       const choice = json.choices?.[0]
       const delta = choice?.delta
-      const text =
-        (typeof delta?.content === "string" ? delta.content : "") ||
-        (typeof delta?.reasoning_content === "string" ? delta.reasoning_content : "")
+      const text = typeof delta?.content === "string" ? delta.content : ""
       if (text) yield text
       if (choice?.delta?.tool_calls || json.references || json.tool_result) {
         // 非文本 SSE 帧：吸收并继续，绝不 break 整个 reader 循环
         continue
       }
-    } catch (e) {
-      warnSkippedStreamChunk("openai-compat-sse", data, e)
+    } catch {
+      warnSkippedStreamChunk("openai-compat-sse")
     }
   }
 }
@@ -787,7 +777,7 @@ async function* generateAnthropicMessagesStream(input: GenerateStreamInput): Tex
     }
 
     if (parsed.type === "error") {
-      warnSkippedStreamChunk("anthropic-sse", evt.data)
+      warnSkippedStreamChunk("anthropic-sse")
       throw new Error(`AnthropicStreamError:${evt.data}`)
     }
 
@@ -854,10 +844,10 @@ async function* generateGeminiStream(input: GenerateStreamInput): TextStream {
   for await (const data of readSseDataLines(res)) {
     try {
       const json = JSON.parse(data) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
       }
       const parts = json.candidates?.[0]?.content?.parts ?? []
-      const merged = parts.map((p) => p.text ?? "").join("")
+      const merged = parts.filter(p => !p.thought).map(p => p.text ?? "").join("")
       if (!merged) continue
 
       // Gemini SSE chunks may repeat cumulative text; emit only the suffix delta.
@@ -869,8 +859,8 @@ async function* generateGeminiStream(input: GenerateStreamInput): TextStream {
         lastText = merged
         yield merged
       }
-    } catch (e) {
-      warnSkippedStreamChunk("gemini-sse", data, e)
+    } catch {
+      warnSkippedStreamChunk("gemini-sse")
     }
   }
 }
@@ -893,4 +883,3 @@ export function generateStream(input: GenerateStreamInput): TextStream {
       })()
   }
 }
-

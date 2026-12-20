@@ -18,7 +18,8 @@ vi.mock("@/lib/auth-user", () => ({
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    $queryRaw: vi.fn(),
+    $queryRaw: vi.fn(async () => [{ id: "conv-1" }]),
+    agentJob: { count: vi.fn(async () => 0) },
     $transaction<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     conversation: {
       findFirst,
@@ -165,6 +166,7 @@ describe("/api/conversations/[id]/messages", () => {
         role: "assistant",
         content: "x",
         metadata: {
+          citation: { verificationKind: "identifiers_only", bodyChecked: 1, unmatched: 0, appendixChecked: 0, appendixUnmatched: 0 },
           sources: [
             { title: "evil", url: "javascript:alert(1)" },
             { title: "ok", url: "https://a.com/1" },
@@ -179,6 +181,8 @@ describe("/api/conversations/[id]/messages", () => {
       create: { metadata?: { sources: Array<{ url: string }> } }
       update: { metadata?: { sources: Array<{ url: string }> } }
     }
+    expect(arg.create.metadata).not.toHaveProperty("citation")
+    expect(arg.update.metadata).not.toHaveProperty("citation")
     expect(arg.create.metadata?.sources.map((s) => s.url)).toEqual(["https://a.com/1"])
     expect(arg.update.metadata?.sources.map((s) => s.url)).toEqual(["https://a.com/1"])
   })

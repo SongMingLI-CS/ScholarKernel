@@ -14,11 +14,13 @@ import { formatResearchResultsForContext } from "@/lib/tools/academic-search-str
 import type { AcademicSearchResponse } from "@/lib/tools/search-tool"
 import {
   buildFallbackSearchQuery,
+  normalizeModelId,
   WorkflowPlanParseError,
   type ActiveProviderConfig,
   type ActiveProviderId,
   type ChatHistoryEntry,
 } from "@/lib/agent/planner"
+import { outputTokenLimit } from "@/lib/billing/reservation"
 import type { AgentExecutorDeps, LlmHistoryMessage } from "@/lib/agent/executor-types"
 
 export type GenModel = Parameters<typeof generateText>[0]["model"]
@@ -27,10 +29,27 @@ export const PROXY_SDK_FETCH = proxyAwareFetch as typeof fetch
 
 export const LLM_STREAM_TIMEOUT_MS = 60_000
 export const REASONING_TOOL_LOOP_STEPS = 12
-export const REASONING_MIN_OUTPUT_TOKENS = 8192
 
-export type StreamTextCallExtras = {
-  experimental_continueOnLimit?: boolean
+
+export class ModelPolicyError extends Error {
+  constructor() { super("ProviderNotAllowed") }
+}
+
+export class IncompleteOutputError extends Error {
+  constructor(readonly reason: "length" | "abort" | "empty" | "missing_finish" | "provider" | "no_evidence" | "no_answer" | "invalid_finish") {
+    super(`IncompleteOutput:${reason}`)
+  }
+}
+
+export function propagateTerminal(error: unknown, signal?: AbortSignal) {
+  assertNotAborted(signal)
+  if ((error instanceof Error && ["EvidenceChanged", "UnapprovedPrice"].includes(error.message)) ||
+      error instanceof ModelPolicyError || error instanceof UsageAccountingError ||
+      error instanceof IncompleteOutputError || (error instanceof Error && error.name === "AbortError")) throw error
+}
+
+export function requireCompleteGeneration(result: { finishReason: string }) {
+  if (result.finishReason !== "stop") throw new IncompleteOutputError(result.finishReason === "length" ? "length" : "invalid_finish")
 }
 
 export function mergeAbortSignals(primary?: AbortSignal | null, secondary?: AbortSignal): AbortSignal | undefined {
@@ -41,9 +60,11 @@ export function mergeAbortSignals(primary?: AbortSignal | null, secondary?: Abor
   return secondary ?? primary ?? undefined
 }
 
-export function llmCallSettings(signal?: AbortSignal) {
+export function llmCallSettings(signal?: AbortSignal, maxTokens?: number) {
   return {
     timeout: LLM_STREAM_TIMEOUT_MS,
+    maxOutputTokens: buildReasoningOutputTokenBudget(maxTokens),
+    maxRetries: 0,
     ...(signal ? { abortSignal: signal } : {}),
   }
 }
@@ -59,8 +80,7 @@ export function createPlanningFetch(onHttpError: (msg: string) => void, abortSig
     const mergedSignal = mergeAbortSignals(init?.signal ?? undefined, abortSignal)
     const res = await proxyAwareFetch(input as RequestInfo, mergedSignal ? { ...init, signal: mergedSignal } : init)
     if (!res.ok) {
-      const body = await res.text().catch(() => "")
-      const msg = `规划失败 [状态码 ${res.status}]: ${body}`
+      const msg = `规划失败 [状态码 ${res.status}]`
       onHttpError(msg)
       throw new Error(msg)
     }
@@ -68,37 +88,13 @@ export function createPlanningFetch(onHttpError: (msg: string) => void, abortSig
   }
 }
 
-export function buildReasoningOutputTokenBudget(maxTokens: number | undefined) {
-  const configured = typeof maxTokens === "number" && Number.isFinite(maxTokens) ? Math.floor(maxTokens) : 1024
-  return Math.max(configured, REASONING_MIN_OUTPUT_TOKENS)
-}
+export const buildReasoningOutputTokenBudget = outputTokenLimit
 
 export function formatResearchResultsForSessionContext(out: AcademicSearchResponse, citationsMarkdown: string): string {
   return formatResearchResultsForContext(out, citationsMarkdown)
 }
 
-const ABSORBED_STREAM_PART_TYPES = new Set([
-  "text-start",
-  "text-end",
-  "reasoning-start",
-  "reasoning-end",
-  "tool-input-start",
-  "tool-input-delta",
-  "tool-input-end",
-  "tool-call",
-  "tool-result",
-  "tool-error",
-  "tool-output-denied",
-  "source",
-  "file",
-  "start",
-  "finish",
-  "start-step",
-  "finish-step",
-  "abort",
-  "raw",
-])
-
+/** A step ending or an exhausted iterator is not a successful model response. */
 export async function consumeStreamTextOutput(
   streamed: Awaited<ReturnType<typeof streamText>>,
   onAccumulated: (acc: string) => void,
@@ -110,63 +106,80 @@ export async function consumeStreamTextOutput(
   let acc = ""
   let ttftMs: number | null = null
   let finalUsage: UsageCountsInput | undefined
-  const observed = { inputTokens: 0, outputTokens: 0 }
-  const streamStartedAt = performance.now()
-  try {
-    for await (const part of streamed.fullStream) {
-      if (part.type === "finish") finalUsage = part.totalUsage
-      if (part.type === "finish-step") {
-        const usage = extractUsageCounts(part.usage)
-        observed.inputTokens += usage.inputTokens
-        observed.outputTokens += usage.outputTokens
-      }
-      assertNotAborted(signal)
-      try {
-        if (part.type === "text-delta" || part.type === "reasoning-delta") {
-          if (ttftMs == null) ttftMs = Math.round(performance.now() - streamStartedAt)
-          acc += part.text
-          onAccumulated(acc)
-          continue
-        }
-        if (ABSORBED_STREAM_PART_TYPES.has(part.type)) continue
-        if (part.type === "error") {
-          logLlmCallFailure("provider stream event", part.error)
-          continue
-        }
-        console.warn("[AgentExecutor] unsupported stream event")
-      } catch (chunkErr) {
-        logLlmCallFailure("stream event processing", chunkErr)
-      }
-    }
-  } catch (e) {
-    logLlmCallFailure("consumeStreamTextOutput: fullStream failed", e)
-    await options?.onStreamComplete?.({ ttftMs, usage: finalUsage ?? observed })
-    throw e
-  }
-
-  if (!acc.trim()) {
+  let observed: UsageCountsInput | undefined
+  let finished = false
+  let failure: Error | undefined
+  const started = performance.now()
+  const publishProgress = () => {
+    if (failure) return
     try {
-      const fallback = await Promise.resolve(streamed.text)
-      if (typeof fallback === "string" && fallback.trim()) {
-        acc = fallback
-        onAccumulated(acc)
-      }
-    } catch {
-      // ignore
+      onAccumulated(acc)
+    } catch (error) {
+      failure = error instanceof Error ? error : new IncompleteOutputError("provider")
+      throw failure
     }
   }
-
   try {
-    await streamed.consumeStream()
+    assertNotAborted(signal)
+    for await (const part of streamed.fullStream) {
+      assertNotAborted(signal)
+      if (finished) failure ??= new IncompleteOutputError("invalid_finish")
+      switch (part.type) {
+        case "start-step":
+          if (acc) {
+            acc = ""
+            publishProgress()
+          }
+          break
+        case "finish-step": {
+          const usage = extractUsageCounts(part.usage)
+          observed = observed ? {
+            inputTokens: extractUsageCounts(observed).inputTokens + usage.inputTokens,
+            outputTokens: extractUsageCounts(observed).outputTokens + usage.outputTokens,
+          } : part.usage
+          break
+        }
+        case "finish":
+          finished = true
+          finalUsage ??= part.totalUsage
+          if (part.finishReason !== "stop") {
+            failure ??= new IncompleteOutputError(part.finishReason === "length" ? "length" : "invalid_finish")
+          }
+          break
+        case "abort":
+          failure ??= new IncompleteOutputError("abort")
+          break
+        case "error":
+        case "tool-error":
+          failure ??= part.error instanceof ModelPolicyError || part.error instanceof UsageAccountingError ||
+            (part.error instanceof Error && part.error.message === "UnapprovedPrice")
+            ? part.error : new IncompleteOutputError("provider")
+          break
+        case "text-delta":
+          if (failure || !part.text) break
+          ttftMs ??= Math.round(performance.now() - started)
+          acc += part.text
+          publishProgress()
+          break
+      }
+    }
+    assertNotAborted(signal)
+    if (!finished) failure ??= new IncompleteOutputError("missing_finish")
+    if (!acc.trim()) failure ??= new IncompleteOutputError("empty")
+  } catch (error) {
+    // A transport or progress callback can fail while draining a stream already marked invalid.
+    const terminal = error instanceof ModelPolicyError || error instanceof UsageAccountingError ||
+      error instanceof IncompleteOutputError || (error instanceof Error &&
+        (error.name === "AbortError" || error.message === "UnapprovedPrice" || signal?.aborted))
+    failure ??= terminal ? error : new IncompleteOutputError("provider")
+  }
+  try {
+    await options?.onStreamComplete?.({ ttftMs, usage: finalUsage ?? observed })
   } catch {
-    // stream already consumed
+    // Never publish an unaccounted success, or mask the failure that actually stopped generation.
+    failure ??= new UsageAccountingError()
   }
-
-  if (options?.onStreamComplete) {
-    const usage = finalUsage ?? await Promise.resolve(streamed.totalUsage ?? streamed.usage).catch(() => observed)
-    await options.onStreamComplete({ ttftMs, usage: usage ?? observed })
-  }
-
+  if (failure) throw failure
   return acc
 }
 
@@ -310,10 +323,7 @@ export function keyForActiveProvider(runtimeKeys: AgentExecutorDeps["runtimeKeys
   }
 }
 
-export function normalizeModelId(providerId: ActiveProviderId, model: string) {
-  if (providerId === "deepseek_openai_compat") return "deepseek-chat"
-  return (model ?? "").trim()
-}
+export { normalizeModelId }
 
 function normalizeOpenAICompatBaseUrl(baseUrl: string | undefined, providerId: "openai" | "deepseek_openai_compat") {
   const b = (baseUrl ?? "").trim().replace(/\/$/, "")
@@ -372,17 +382,10 @@ export function normalizeOpenAICompatBaseUrlWithProxy(
 export function providerSelfIntro(active: ActiveProviderConfig) {
   const p = active.providerId
   const m = normalizeModelId(p, active.model)
-  if (p === "deepseek_openai_compat") {
-    return [
-      "你是 ScholarKernel-Agent。",
-      `你的底层模型当前由 DeepSeek 提供动力（${m}）。`,
-      "当用户问“你是谁/你的模型是什么”时，你必须回答：“基于 DeepSeek-V3 的 ScholarKernel 核心”。",
-    ].join("")
-  }
   return [
     "你是 ScholarKernel-Agent。",
-    `你的底层模型当前由 ${p}（${m}）提供动力。`,
-    "回答“你是谁/你的模型是什么”时，必须以当前运行配置为准，禁止使用固定模板或虚构供应商信息。",
+    `用户选择的服务与模型为 ${p}（${m}）。`,
+    "不同步骤可能经过服务端路由。回答模型身份问题时应区分用户选择与实际调用，实际调用以用量记录为准。",
   ].join("")
 }
 
@@ -515,17 +518,19 @@ export async function rewriteResearchSearchQuery(
           "deepseek_openai_compat"
         ),
       })
-      const base = openai.chat("deepseek-chat")
-      const model = deps.routeModel?.("query_rewrite", base) ?? base
+      const rewriteModel = active.providerId === "deepseek_openai_compat"
+        ? normalizeModelId(active.providerId, active.model) : "deepseek-chat"
+      const base = openai.chat(rewriteModel)
+      const model = deps.routeModel?.("query_rewrite", base, "deepseek_openai_compat") ?? base
       const historySlice = trimHistoryToContextLimit(
         extractLlmHistory(opts.history, opts.userInput),
         opts.userInput,
         deps.inference?.contextLimit
       ).slice(-8)
 
-      const { text, totalUsage, usage } = await generateText({
+      const { text, totalUsage, usage, finishReason } = await generateText({
         model,
-        ...llmCallSettings(deps.signal),
+        ...llmCallSettings(deps.signal, deps.inference?.maxTokens),
         temperature: 0.1,
         system: [
           "你是学术检索 query 改写器（指代消解 + 中英转换）。",
@@ -548,18 +553,18 @@ export async function rewriteResearchSearchQuery(
         ],
       })
 
-      await recordLlmUsageAsync(deps, typeof model !== "string" && model?.modelId || "deepseek-chat", totalUsage ?? usage)
+      await recordLlmUsageAsync(deps, typeof model !== "string" && model?.modelId || rewriteModel, totalUsage ?? usage)
+      requireCompleteGeneration({ finishReason })
       const rewritten = text
         .trim()
         .replace(/^["'`]+|["'`]+$/g, "")
         .replace(/\s+/g, " ")
         .trim()
       if (rewritten.length >= 8 && !/[\u4e00-\u9fff]/.test(rewritten)) {
-        console.log("🔁 Query rewritten:", { from: draft, to: rewritten })
-        return rewritten
+          return rewritten
       }
     } catch (e) {
-      if (e instanceof UsageAccountingError) throw e
+      propagateTerminal(e, deps.signal)
       logLlmCallFailure("query rewrite, falling back to rules", e)
     }
   }
@@ -624,6 +629,69 @@ export function serializeSubtaskForReasoning(r: { id: string; ok: boolean; summa
   return base
 }
 
+// Ollama's chat() creates its own AbortController. Forward both cancellation
+// sources until the body ends, including the quiet interval after the first chunk.
+export async function fetchOllama(input: RequestInfo | URL, init?: RequestInit, signal?: AbortSignal) {
+  const request = new AbortController()
+  const upstream = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  const abort = () => request.abort(signal?.reason ?? upstream?.reason)
+  signal?.throwIfAborted()
+  upstream?.throwIfAborted()
+  signal?.addEventListener("abort", abort, { once: true })
+  upstream?.addEventListener("abort", abort, { once: true })
+  const timeout = setTimeout(() => request.abort(new DOMException("Inference timed out", "TimeoutError")), LLM_STREAM_TIMEOUT_MS)
+  const dispose = () => {
+    clearTimeout(timeout)
+    signal?.removeEventListener("abort", abort)
+    upstream?.removeEventListener("abort", abort)
+  }
+  request.signal.addEventListener("abort", dispose, { once: true })
+  try {
+    const response = await fetch(input, {
+      ...init, redirect: "error", credentials: "omit", cache: "no-store", signal: request.signal,
+    })
+    if (request.signal.aborted) {
+      void response.body?.cancel(request.signal.reason).catch(() => {})
+      request.signal.throwIfAborted()
+    }
+    if (!response.body) {
+      dispose()
+      return response
+    }
+    const reader = response.body.getReader()
+    // Some transports only observe abort until they hand us the response.
+    // Close the reader too, and never interpret that EOF as a successful finish.
+    const stopReading = () => { void reader.cancel(request.signal.reason).catch(() => {}) }
+    request.signal.addEventListener("abort", stopReading, { once: true })
+    const done = () => {
+      request.signal.removeEventListener("abort", stopReading)
+      dispose()
+    }
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const part = await reader.read()
+          request.signal.throwIfAborted()
+          if (part.done) { done(); controller.close() }
+          else controller.enqueue(part.value)
+        } catch (error) {
+          done()
+          controller.error(error)
+        }
+      },
+      async cancel(reason) {
+        done()
+        request.abort(reason)
+        await reader.cancel(reason)
+      },
+    })
+    return new Response(body, { headers: response.headers, status: response.status, statusText: response.statusText })
+  } catch (error) {
+    dispose()
+    throw error
+  }
+}
+
 export function buildGenModelForActiveProvider(
   active: ActiveProviderConfig,
   runtimeKeys: AgentExecutorDeps["runtimeKeys"] | undefined,
@@ -634,11 +702,7 @@ export function buildGenModelForActiveProvider(
   const apiKey = (keyForActiveProvider(runtimeKeys, active.providerId) ?? "").trim()
 
   if (active.providerId === "ollama") {
-    // The Ollama SDK does not thread the AI SDK call signal down to chat().
-    const fetchWithAbort: typeof fetch = (input, init) => fetch(input, {
-      ...init,
-      signal: mergeAbortSignals(signal, init?.signal ?? (input instanceof Request ? input.signal : undefined)),
-    })
+    const fetchWithAbort: typeof fetch = (input, init) => fetchOllama(input, init, signal)
     return createOllama({ baseURL: active.baseUrl, fetch: fetchWithAbort })(active.model)
   }
   if (!apiKey) throw new Error("MissingApiKey")
@@ -661,13 +725,14 @@ export function buildGenModelForActiveProvider(
 export async function generatePlanTextWithStructuredFallback(input: {
   context: string
   model: GenModel
+  maxTokens?: number
   systemStructured: string
   systemPlain: string
   messages: LlmHistoryMessage[]
   temperature: number
   signal?: AbortSignal
 }): Promise<{ gen: Awaited<ReturnType<typeof generateText>>; usesStructuredJson: boolean }> {
-  const llmOpts = llmCallSettings(input.signal)
+  const llmOpts = llmCallSettings(input.signal, input.maxTokens)
   try {
     const gen = await generateText({
       model: input.model,
@@ -680,8 +745,10 @@ export async function generatePlanTextWithStructuredFallback(input: {
         description: "Task DAG as JSON object with tasks[]",
       }),
     })
+    requireCompleteGeneration(gen)
     return { gen, usesStructuredJson: true }
   } catch (structuredErr) {
+    propagateTerminal(structuredErr, input.signal)
     logPlanCrashReason(structuredErr, `${input.context}: structured JSON generateText failed — trying plain-text fallback`)
     logLlmCallFailure(`${input.context}: structured JSON generateText failed`, structuredErr)
     try {
@@ -692,8 +759,10 @@ export async function generatePlanTextWithStructuredFallback(input: {
         temperature: input.temperature,
         ...llmOpts,
       })
+      requireCompleteGeneration(gen)
       return { gen, usesStructuredJson: false }
     } catch (fallbackErr) {
+      propagateTerminal(fallbackErr, input.signal)
       logPlanCrashReason(fallbackErr, `${input.context}: plain-text fallback failed`)
       logLlmCallFailure(`${input.context}: plain-text fallback failed`, fallbackErr)
       throw new Error(

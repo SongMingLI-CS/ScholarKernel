@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server"
+import { guardConversationRemoval } from "@/lib/conversation-jobs"
 
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
@@ -105,12 +105,14 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
 export async function DELETE(req: Request, ctx: RouteCtx) {
   const { id } = await ctx.params
   try {
-    const { userId, row: existing } = await findOwnedConversation(req, id)
+    const userId = await resolveUserIdFromRequest(req)
     if (!userId) return jsonError("Unauthorized", 401)
-    if (!existing) return jsonError("Conversation not found", 404)
-
-    await withPersonalOrganization(userId, tx => tx.conversation.delete({ where: { id } }))
-    return new NextResponse(null, { status: 204 })
+    return await withPersonalOrganization(userId, async tx => {
+      const blocked = await guardConversationRemoval(tx, userId, id)
+      if (blocked) return blocked
+      await tx.conversation.delete({ where: { id } })
+      return new Response(null, { status: 204 })
+    })
   } catch (e) {
     console.error("[DELETE /api/conversations/[id]]", e)
     return jsonError("Failed to delete conversation", 500)

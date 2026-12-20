@@ -18,7 +18,7 @@ export async function suspendForApproval(
 ): Promise<JobEvent | null> {
   return withPersonalOrganization(userId, async tx => {
     if (!await lockWorkerLease(tx, jobId, attempt, workerGeneration)) return null
-    const now = new Date()
+    const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`
     const expiresAt = new Date(now.getTime() + approvalTtl())
     const [job] = await tx.agentJob.updateManyAndReturn({
       where: { id: jobId, userId, executionAttempt: attempt, workerGeneration, status: "running" },
@@ -26,27 +26,42 @@ export async function suspendForApproval(
       select: { eventSequence: true },
     })
     if (!job) return null
-    await tx.humanIntervention.create({
+    const question = await tx.humanIntervention.create({
       data: { jobId, userId, attempt, stepKey, nodeId: event.nodeId, reason: event.reason, expiresAt },
     })
+    const payload = { ...event, approvalId: question.id, attempt }
     const frame = await tx.agentJobEvent.create({
-      data: { jobId, seq: job.eventSequence, type: "intervention_pending", payload: event },
+      data: { jobId, seq: job.eventSequence, type: "intervention_pending", payload },
     })
-    return { id: String(frame.seq), seq: frame.seq, type: "intervention_pending", payload: event, ts: frame.createdAt.toISOString() }
+    return { id: String(frame.seq), seq: frame.seq, type: "intervention_pending", payload, ts: frame.createdAt.toISOString() }
   })
 }
 
 export function getPendingApproval(jobId: string, userId: string) {
-  return withPersonalOrganization(userId, tx => tx.humanIntervention.findFirst({
-    where: { jobId, userId, status: "pending", expiresAt: { gt: new Date() }, job: { userId, status: "waiting_approval" } },
-    select: { nodeId: true, status: true, reason: true, createdAt: true, expiresAt: true },
-  }))
+  return withPersonalOrganization(userId, async tx => {
+    const [question] = await tx.$queryRaw<{
+      id: string; attempt: number; nodeId: string; status: "pending"; reason: string
+      createdAt: Date; expiresAt: Date; checkedAt: Date
+    }[]>`
+      WITH tick AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now)
+      SELECT q.id, q.attempt, q."nodeId", q.status::text AS status, q.reason, q."createdAt",
+        LEAST(q."expiresAt", j."executionDeadline") AS "expiresAt", tick.now AS "checkedAt"
+      FROM "HumanIntervention" q JOIN "AgentJob" j ON j.id = q."jobId" AND j."executionAttempt" = q.attempt
+      CROSS JOIN tick
+      WHERE j.id = ${jobId} AND j."userId" = ${userId} AND q."userId" = ${userId}
+        AND j.status = 'waiting_approval' AND q.status = 'pending'
+        AND j."executionDeadline" > tick.now AND q."expiresAt" > tick.now
+      ORDER BY q."createdAt" DESC, q.id DESC LIMIT 1`
+    return question ?? null
+  })
 }
 
 type Approval = {
   jobId: string
   userId: string
   nodeId: string
+  approvalId?: string
+  attempt?: number
   action: "approve" | "redirect"
   instruction?: string
 }
@@ -57,11 +72,26 @@ export async function decideApproval(input: Approval) {
   const instruction = action === "redirect" ? input.instruction?.trim() : undefined
   if (action === "redirect" && !instruction) return null
   return withPersonalOrganization(userId, async tx => {
-    const now = new Date()
-    const pending = await tx.humanIntervention.findFirst({
-      where: { jobId, userId, nodeId, status: "pending", expiresAt: { gt: now } },
-    })
+    // The decision can spend its remaining lifetime waiting on a lock. Lock
+    // in the same order as cancellation, then sample the database clock.
+    const [locked] = await tx.$queryRaw<{ executionAttempt: number; executionDeadline: Date | null }[]>`
+      SELECT "executionAttempt", "executionDeadline" FROM "AgentJob"
+      WHERE id = ${jobId} AND "userId" = ${userId} AND status = 'waiting_approval' FOR UPDATE`
+    if (!locked?.executionDeadline) return null
+    const [pending] = await tx.$queryRaw<{
+      id: string; attempt: number; stepKey: string; createdAt: Date; expiresAt: Date
+    }[]>`
+      SELECT id, attempt, "stepKey", "createdAt", "expiresAt" FROM "HumanIntervention"
+      WHERE "jobId" = ${jobId} AND "userId" = ${userId} AND "nodeId" = ${nodeId}
+        AND attempt = ${locked.executionAttempt} AND status = 'pending' FOR UPDATE`
     if (!pending) return null
+    if (input.approvalId !== undefined || input.attempt !== undefined) {
+      if (pending.id !== input.approvalId || pending.attempt !== input.attempt) return null
+    } else if (pending.attempt !== 1 || await tx.humanIntervention.findFirst({
+      where: { jobId, userId, nodeId, id: { not: pending.id } }, select: { id: true },
+    })) return null
+    const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now`
+    if (pending.expiresAt <= now || locked.executionDeadline <= now) return null
     const [job] = await tx.agentJob.updateManyAndReturn({
       where: { id: jobId, userId, executionAttempt: pending.attempt, status: "waiting_approval", executionDeadline: { gt: now } },
       data: { status: "pending", workerGeneration: { increment: 1 }, executionDeadline: new Date(now.getTime() + EXECUTION_WINDOW_MS) },

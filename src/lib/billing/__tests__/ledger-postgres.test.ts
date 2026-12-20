@@ -1,3 +1,4 @@
+import { reservationFor, reservationHeader } from "../reservation"
 import { randomUUID } from "node:crypto"
 import { expect, it, vi } from "vitest"
 
@@ -8,6 +9,7 @@ vi.mock("next/server", async original => ({ ...await original<typeof import("nex
 
 it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("admits exactly one of ten hosted submissions and settles the ledger once", async () => {
   vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+  vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
   fixture.userId = randomUUID()
   const { prisma } = await import("@/lib/prisma")
   const { POST } = await import("@/app/api/agent/jobs/route")
@@ -20,8 +22,20 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("admits exactly one of ten hos
     const input = { userInput: "hello", provider: { providerId: "openai", model: "gpt-4o" } }
     const estimate = estimateJobCredits(input.provider.model, 8195)
     await creditBalance({ userId, amountMicroUsd: estimate, idempotencyKey: `grant:${userId}`, type: "grant" })
+    const quote = reservationFor(input.userInput, { ...input.provider, providerId: "openai" }, {}, 1)
+    expect(quote.heldMicroUsd).toBe(String(estimate))
+    for (const value of ["", "wrong", reservationHeader({ ...quote, heldMicroUsd: "1" })]) {
+      const preview = await POST(new Request("https://example.test/api/agent/jobs", {
+        method: "POST", body: JSON.stringify(input), headers: { "Idempotency-Key": "first", "X-Scholar-Reservation": value },
+      }))
+      expect(preview.status).toBe(428)
+      expect(preview.headers.get("cache-control")).toContain("no-store")
+      expect(await preview.json()).toMatchObject({ reservation: quote })
+    }
+    expect(await prisma.agentJob.count({ where: { userId } })).toBe(0)
+    expect(await prisma.billingLedger.count({ where: { userId, type: "reserve" } })).toBe(0)
     const results = await Promise.all(Array.from({ length: 10 }, (_, i) => POST(new Request("https://example.test/api/agent/jobs", {
-      method: "POST", body: JSON.stringify(input), headers: { "Idempotency-Key": String(i) },
+      method: "POST", body: JSON.stringify(input), headers: { "Idempotency-Key": String(i), "X-Scholar-Reservation": reservationHeader(quote) },
     }))))
     expect(results.filter(res => res.status === 202)).toHaveLength(1)
     expect(results.filter(res => res.status === 402)).toHaveLength(9)
@@ -51,6 +65,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("admits exactly one of ten hos
 
 it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("refunds cancellation and charges late usage only once", async () => {
   vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+  vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
   const { prisma } = await import("@/lib/prisma")
   const { creditBalance } = await import("@/lib/billing/ledger")
   const { submitAgentJob, cancelAgentJob, claimAgentJob } = await import("@/lib/agent-job-store")
@@ -59,7 +74,8 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("refunds cancellation and char
   await prisma.user.create({ data: { id: userId } })
   try {
     await creditBalance({ userId, amountMicroUsd: 1_000_000n, idempotencyKey: `grant:${userId}`, type: "grant" })
-    const job = await submitAgentJob(userId, { userInput: "hello", provider: { providerId: "openai", model: "gpt-4o" } }, null)
+    const input = { userInput: "hello", provider: { providerId: "openai" as const, model: "gpt-4o" } }
+    const job = await submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
     await claimAgentJob(job.id)
     await cancelAgentJob(job.id, userId)
     await cancelAgentJob(job.id, userId)
@@ -99,6 +115,7 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("credits a paid Checkout Sessi
 
 it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("expires abandoned holds and charges a fresh hold on resume without double-settling the prior attempt", async () => {
   vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+  vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
   const { prisma } = await import("@/lib/prisma")
   const { creditBalance, estimateJobCredits } = await import("@/lib/billing/ledger")
   const { submitAgentJob, resumeAgentJob, claimAgentJob, failStreamJob, finishAgentJob } = await import("@/lib/agent-job-store")
@@ -109,9 +126,9 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("expires abandoned holds and c
     const input = { userInput: "hello", provider: { providerId: "openai" as const, model: "gpt-4o" } }
     const estimate = estimateJobCredits(input.provider.model, 8195)
     await creditBalance({ userId, amountMicroUsd: estimate * 2n, idempotencyKey: `grant:${userId}`, type: "grant" })
-    const abandoned = await submitAgentJob(userId, input, null)
+    const abandoned = await submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
     await prisma.agentJob.update({ where: { id: abandoned.id }, data: { executionDeadline: new Date(0) } })
-    const job = await submitAgentJob(userId, input, null)
+    const job = await submitAgentJob(userId, input, null, reservationHeader(reservationFor(input.userInput, input.provider, {}, 1)))
     expect(await prisma.billingLedger.findFirst({ where: { jobId: abandoned.id, type: "expire" } })).toMatchObject({
       amountMicroUsd: 0n, heldDeltaMicroUsd: -estimate,
     })
@@ -121,7 +138,10 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("expires abandoned holds and c
       modelUsed: "gpt-4o", inputTokens: 40, outputTokens: 10,
     })
     await failStreamJob(job.id, "fixture failure", 1)
-    await resumeAgentJob(job.id, userId)
+    const confirm = (n: number) => reservationHeader(reservationFor(input.userInput, input.provider, {}, n))
+    await expect(resumeAgentJob(job.id, userId, 1, confirm(1))).rejects.toThrow("ReservationRequired")
+    expect(await prisma.billingLedger.count({ where: { jobId: job.id, type: "reserve" } })).toBe(1)
+    await resumeAgentJob(job.id, userId, 1, confirm(2))
     await claimAgentJob(job.id, 2)
     await finishAgentJob(job.id, { final: "reused steps", nodes: [], sources: [] }, 2)
     expect(await prisma.userBilling.findUnique({ where: { userId } })).toMatchObject({
@@ -133,5 +153,33 @@ it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("expires abandoned holds and c
     await prisma.user.deleteMany({ where: { id: userId } })
     await prisma.$disconnect()
     vi.unstubAllEnvs()
+  }
+})
+
+it.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("disables unapproved paid admissions without changing previously accepted work", async () => {
+  const { prisma } = await import("@/lib/prisma")
+  const { submitAgentJob, cancelAgentJob } = await import("@/lib/agent-job-store")
+  const { creditBalance } = await import("@/lib/billing/ledger")
+  const userId = randomUUID()
+  const request = { userInput: "test", provider: { providerId: "openai" as const, model: "gpt-4o-mini" } }
+  await prisma.user.create({ data: { id: userId } })
+  vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+  try {
+    await creditBalance({ userId, idempotencyKey: randomUUID(), type: "grant", amountMicroUsd: 1000000n })
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "")
+    await expect(submitAgentJob(userId, request, "one")).rejects.toMatchObject({ status: 503 })
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
+    await expect(submitAgentJob(userId, { ...request, provider: { ...request.provider, model: "gpt-4o-modified" } }, "one"))
+      .rejects.toMatchObject({ status: 422 })
+    expect(await prisma.agentJob.count({ where: { userId } })).toBe(0)
+    const accepted = await submitAgentJob(userId, request, "one", reservationHeader(reservationFor(request.userInput, request.provider, {}, 1)))
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "")
+    expect((await submitAgentJob(userId, request, "one")).id).toBe(accepted.id)
+    await cancelAgentJob(accepted.id, userId)
+    expect(await prisma.userBilling.findUnique({ where: { userId } })).toMatchObject({ heldMicroUsd: 0n })
+  } finally {
+    vi.unstubAllEnvs()
+    await prisma.user.delete({ where: { id: userId } })
+    await prisma.$disconnect()
   }
 })

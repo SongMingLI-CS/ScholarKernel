@@ -41,6 +41,43 @@ describe("peer review checkpoint", () => {
   })
 })
 
+it("checks reviewer input and evidence before replay even after a paid sibling failed", async () => {
+  const completed = new Map<string, unknown>()
+  const deps = {
+    activeProvider: { providerId: "openai" as const, model: "fixture" },
+    checkpoint: { completed, save: async (step: import("@/lib/agent/job-step-checkpoint").JobStepUpdate) => {
+      if (step.status === "done") completed.set(step.stepKey, step.output)
+    } },
+  }
+  const generateReview = vi.fn(async ({ personaId }: { personaId: string }) => {
+    if (personaId === "innovation_scout") throw new Error("sibling failed")
+    return "review complete"
+  })
+  const input = {
+    deps, userInput: "fixture subject", groupNodes: buildPeerReviewWorkflowNodes(),
+    hooks: {}, generateReview, evidenceContext: "[1] paper A",
+  }
+  await expect(executePeerReviewGroup(input)).rejects.toThrow("sibling failed")
+  expect(completed.has("peer_review:r1")).toBe(true)
+  generateReview.mockClear()
+  await expect(executePeerReviewGroup({ ...input, evidenceContext: "[1] paper B" })).rejects.toThrow("EvidenceChanged")
+  await expect(executePeerReviewGroup({ ...input, userInput: "replaced" })).rejects.toThrow("EvidenceChanged")
+  expect(generateReview).not.toHaveBeenCalled()
+  expect(JSON.stringify([...completed.values()])).not.toContain("paper A")
+})
+
+it.each(["methodology_critic", "area_chair"])("never completes a blank %s output", async persona => {
+  const nodes = buildPeerReviewWorkflowNodes()
+  const patch = vi.fn()
+  await expect(executePeerReviewGroup({
+    groupNodes: nodes, userInput: "fixture", deps: { activeProvider: { providerId: "openai", model: "fixture" } },
+    hooks: { onNodePatch: patch }, generateDebate: async () => "debate",
+    generateReview: async ({ personaId }) => persona === personaId ? " " : "review",
+  })).rejects.toThrow(/Empty|IncompleteOutput/)
+  const failedId = persona === "area_chair" ? nodes[2].id : nodes[0].id
+  expect(patch.mock.calls.some(([id, update]) => id === failedId && update.status === "done")).toBe(false)
+})
+
 describe("executePeerReviewGroup checkpoint resume", () => {
   it("skips R1 LLM when methodologyReview already checkpointed", async () => {
     const nodes = buildPeerReviewWorkflowNodes()

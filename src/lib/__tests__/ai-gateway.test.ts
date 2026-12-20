@@ -61,6 +61,13 @@ describe("ai-gateway", () => {
     expect(result.status).toBe(401)
   })
 
+  it("tests the selected DeepSeek model", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ choices: [] }))
+    const result = await validateProvider("deepseek_openai_compat", "deepseek-reasoner", { apiKey: "fixture-value" })
+    expect(result.ok).toBe(true)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe("deepseek-reasoner")
+  })
+
   it("validateProvider probes ollama chat endpoint", async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: { content: "pong" } }), { status: 200 }))
     const result = await validateProvider("ollama", "llama3.2", {

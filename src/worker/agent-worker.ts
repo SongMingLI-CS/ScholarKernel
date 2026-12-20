@@ -1,10 +1,12 @@
+import { scanRecovery, type RecoveryCursor } from "@/lib/recovery-scan"
+import { recordRecovery } from "@/lib/ops/observability"
 import { Prisma } from "../../generated/prisma/client"
 import { requeueAbandonedJob } from "@/lib/agent-job-lease"
 import { context, propagation } from "@opentelemetry/api"
 import { Worker } from "bullmq"
 import { executeAgentJob } from "@/lib/agent-job-runner"
 import { getStreamJobStatus } from "@/lib/agent-job-store"
-import { agentQueueName, dispatchAgentJob, type AgentQueuePayload } from "@/lib/agent-queue"
+import { agentQueueName, tryDispatchAgentJob, type AgentQueuePayload } from "@/lib/agent-queue"
 import { prisma } from "@/lib/prisma"
 import { traced } from "@/lib/trace"
 
@@ -25,42 +27,54 @@ export function startAgentWorker(url: string) {
   return worker
 }
 
-/** Recover expired leases and missed dispatches. Discovery exposes only queue
- * metadata; every mutation is tenant-scoped and rechecks ownership in SQL. */
-export async function reconcileJobs(userId?: string) {
+const scans = ["expired", "abandoned", "pending"] as const
+type Sweep = typeof scans[number]
+export function createReconciler() {
+  const cursors = new Map<string, RecoveryCursor>()
+  return (userId?: string) => reconcile(cursors, userId)
+}
+export const reconcileJobs = createReconciler()
+type Row = AgentQueuePayload & { due: Date }
+
+/** Redis delivery stays idempotent. All mutations still recheck generation and lease. */
+async function reconcile(cursors: Map<string, RecoveryCursor>, userId?: string) {
   const filter = userId ? Prisma.sql`AND "userId" = ${userId}` : Prisma.empty
   const now = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`
-  const expired = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM sk_agent_queue
-    WHERE status IN ('pending', 'running', 'waiting_approval') AND "executionDeadline" <= ${now} ${filter}
-    ORDER BY "executionDeadline", id LIMIT 100
-  `
-  // Settle expired holds first; a hard timeout must never acquire a new lease.
-  // A single unavailable ledger / job must not starve unrelated tenants or
-  // the pending dispatch pass. Failed rows remain eligible on the next sweep.
-  let deferred = 0
-  for (const { id } of expired) {
-    try { await getStreamJobStatus(id) } catch { deferred++ }
+  const predicates = {
+    expired: Prisma.sql`status IN ('pending', 'running', 'waiting_approval') AND "executionDeadline" <= ${now}`,
+    abandoned: Prisma.sql`status = 'running' AND "workerLeaseUntil" <= ${now} AND "executionDeadline" > ${now}`,
+    pending: Prisma.sql`status = 'pending' AND "executionDeadline" > ${now}`,
   }
-  const abandoned = await prisma.$queryRaw<{ id: string; executionAttempt: number; workerGeneration: number }[]>`
-    SELECT id, "executionAttempt", "workerGeneration" FROM sk_agent_queue
-    WHERE status = 'running' AND "workerLeaseUntil" <= ${now} AND "executionDeadline" > ${now} ${filter}
-    ORDER BY "workerLeaseUntil", id LIMIT 100
-  `
-  for (const job of abandoned) {
-    try { await requeueAbandonedJob(job.id, job.executionAttempt, job.workerGeneration) }
-    catch { deferred++ }
+  async function scan(kind: Sweep) {
+    const key = kind + ":" + (userId ?? "")
+    const column = kind === "abandoned" ? Prisma.sql`"workerLeaseUntil"` : Prisma.sql`"executionDeadline"`
+    const result = await scanRecovery<Row>(cursors.get(key), (after, limit) => {
+      const page = after ? Prisma.sql`AND (${column}, id) > (${after.due}, ${after.id})` : Prisma.empty
+      return prisma.$queryRaw<Row[]>`
+        SELECT id, "executionAttempt", "eventSequence", "workerGeneration", ${column} AS due
+        FROM sk_agent_queue WHERE ${predicates[kind]} ${filter} ${page}
+        ORDER BY ${column}, id LIMIT ${limit}
+      `
+    }, async ({ id, executionAttempt, eventSequence, workerGeneration }) => {
+      if (kind === "expired") {
+        const job = await getStreamJobStatus(id)
+        return !job || ["cancelled", "error", "done"].includes(job.status) || job.executionAttempt !== executionAttempt
+      }
+      if (kind === "abandoned") {
+      // The concurrent pending scan may already have completed. Only the winner
+      // can notify this generation now. A failed dispatch remains discoverable.
+      const generation = workerGeneration ?? 0
+      if (!await requeueAbandonedJob(id, executionAttempt, generation)) return true
+      return tryDispatchAgentJob({ id, executionAttempt, eventSequence, workerGeneration: generation + 1 }, "resume_job")
+    }
+      return tryDispatchAgentJob({ id, executionAttempt, eventSequence, workerGeneration },
+        executionAttempt > 1 || eventSequence > 0 || workerGeneration ? "resume_job" : "run_job")
+    })
+    if (result.next) cursors.set(key, result.next)
+    else cursors.delete(key)
+    recordRecovery(kind, result)
+    if (result.deferred) console.warn("[agent worker] job recoveries deferred", kind, result.deferred)
   }
-  if (deferred) console.warn("[agent worker] job recoveries deferred", deferred)
-
-  // A fresh generation also changes the BullMQ ID, bypassing any stranded
-  // Redis lock. Duplicate/stale deliveries are harmless at claim time.
-  const pending = await prisma.$queryRaw<AgentQueuePayload[]>`
-    SELECT id, "executionAttempt", "eventSequence", "workerGeneration" FROM sk_agent_queue
-    WHERE status = 'pending' AND "executionDeadline" > ${now} ${filter}
-    ORDER BY "executionDeadline", id LIMIT 100
-  `
-  await Promise.all(pending.map(job =>
-    dispatchAgentJob(job, job.executionAttempt > 1 || job.eventSequence > 0 || job.workerGeneration ? "resume_job" : "run_job")
-  ))
+  const result = await Promise.allSettled(scans.map(scan))
+  if (result.some(row => row.status === "rejected")) throw new Error("RecoveryScanUnavailable")
 }

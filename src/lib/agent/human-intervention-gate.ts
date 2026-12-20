@@ -5,6 +5,8 @@ export type HumanInterventionDecision =
   | { action: "redirect"; instruction: string; prunedNodes?: WorkflowNode[] }
 
 export type InterventionPendingEvent = {
+  approvalId?: string
+  attempt?: number
   nodeId: string
   status: "pending_approval"
   reason: string

@@ -7,14 +7,12 @@ import {
   REASONING_TOOL_LOOP_STEPS,
   asRecord,
   buildGenModelForCloudInference,
-  buildReasoningOutputTokenBudget,
   consumeStreamTextOutput,
   llmCallSettings,
   logLlmCallFailure,
   normalizeModelId,
   providerSelfIntro,
   serializeSubtaskForReasoning,
-  type StreamTextCallExtras,
 } from "@/lib/agent/llm-utils"
 import { recordLlmUsageAsync } from "@/lib/billing/token-usage-bridge"
 
@@ -56,26 +54,12 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
 
   const hasCollectionNodes = nodes.some((x) => x.type === "research" || x.type === "read_file")
   if (hasCollectionNodes) {
-    const anyCollectionOk = results.some(
-      (r) => r.ok && (r.summary.includes("学术检索") || r.summary.startsWith("读取 "))
-    )
-    const anySources = Array.isArray(sources) && sources.length > 0
-    const anyReadText = results.some((r) => {
+    const anyReadText = results.some(r => {
       const rec = asRecord(r.output)
-      const t = typeof rec["text"] === "string" ? String(rec["text"]) : undefined
-      return r.ok && typeof t === "string" && t.trim().length > 0
+      return r.ok && nodes.some(node => node.id === r.id && node.type === "read_file") &&
+        !rec.fallback && typeof rec.text === "string" && rec.text.trim().length > 0
     })
-    const anySearchEmptyFeedback = results.some((r) => {
-      const rec = asRecord(r.output)
-      return (
-        rec["status"] === "empty" ||
-        rec["status"] === "failed" ||
-        r.summary.includes("status=empty") ||
-        r.summary.includes("status=failed")
-      )
-    })
-
-    if (!anyCollectionOk && !anySources && !anyReadText && !anySearchEmptyFeedback) {
+    if (!sources.length && !anyReadText) {
       const text = [
         "【DiagnosticReasoning】",
         "",
@@ -93,15 +77,16 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
       ].join("\n")
 
       hooks.onNodePatch?.(n.id, {
-        status: "done",
-        output: { text },
+        status: "error",
+        error: "NoEvidence",
+        output: { diagnostic: text },
         metadata: {
           durationMs: Math.round(performance.now() - nodeStartedAt),
           guardrail: "no-evidence",
           diagnosticReasoning: true,
         },
       })
-      return { id: n.id, ok: false, summary: "无有效采集结果，拒绝空综述", output: { text } }
+      return { id: n.id, resultKind: "diagnostic", ok: false, summary: "无有效采集结果，拒绝空综述", output: { text } }
     }
   }
 
@@ -120,7 +105,7 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
         }
       : n
   const base = buildGenModelForCloudInference(active, runtimeKeys, inferNode)
-  const model = deps.routeModel?.("reasoning", base) ?? base
+  const model = deps.routeModel?.("reasoning", base, active.providerId === "ollama" ? "deepseek_openai_compat" : active.providerId, "reasoning:" + n.id) ?? base
 
   hooks.onNodeLog?.(n.id, "开始流式推理：streamText(...)")
   hooks.onStreamFlush?.({ nodeId: n.id, reason: "pre-reasoning-stream" })
@@ -155,10 +140,9 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
 
   const prompt = clampReasoningPrompt(
     [
-      "【当前系统配置（必须据此回答身份相关问题）】",
+      "【用户选择的默认模型，具体步骤的实际模型以调用记录为准】",
       `providerId: ${active.providerId}`,
       `model: ${normalizedModel}`,
-      `baseUrl: ${active.baseUrl ?? "(default)"}`,
       "",
       "用户需求：",
       userInput,
@@ -183,10 +167,8 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
     tools,
     system: sys,
     messages: reasoningMessages,
-    ...llmCallSettings(deps.signal),
-    maxOutputTokens: buildReasoningOutputTokenBudget(inf.maxTokens),
+    ...llmCallSettings(deps.signal, deps.inference?.maxTokens),
     stopWhen: stepCountIs(REASONING_TOOL_LOOP_STEPS),
-    ...({ experimental_continueOnLimit: true } satisfies StreamTextCallExtras),
     onFinish: () => {
       hooks.onStreamFlush?.({ nodeId: n.id, reason: "stream-finished" })
     },
@@ -218,5 +200,5 @@ export async function executeReasoningNode(ctx: ReasoningNodeContext): Promise<S
     output: { text: acc },
     metadata: { durationMs: Math.round(performance.now() - nodeStartedAt) },
   })
-  return { id: n.id, ok: true, summary: "推理整合完成", output: { text: acc } }
+  return { id: n.id, resultKind: "answer", ok: true, summary: "推理整合完成", output: { text: acc } }
 }

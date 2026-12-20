@@ -3,6 +3,7 @@ import { LEASE_RENEW_MS, renewWorkerLease } from "@/lib/agent-job-lease"
 import { decryptRuntimeSecret } from "@/lib/crypto-server"
 import { runtimeKeysFromEnv } from "@/lib/agent/llm-utils"
 import { runAgentOnServer } from "@/lib/agent-server-run"
+import { checkAcceptedTerms, type AcceptedRun } from "@/lib/billing/reservation"
 import { isHostedMode } from "@/lib/deployment-mode"
 import { WorkflowPlanParseError } from "@/lib/agent/planner"
 import { parsePeerReviewCheckpoint } from "@/lib/agent/peer-review-checkpoint"
@@ -12,7 +13,7 @@ import type { AgentExecutorDeps, AgentExecutorHooks } from "@/lib/agent/executor
 import type { JobEventPayloads, JobSubmission } from "@/lib/agent-job-protocol"
 import { createDeltaBuffer, createJobMonitor } from "@/lib/agent-job-progress"
 import { normalizeWorkflowNodes } from "@/lib/agent/workflow-node-guard"
-import { sanitizeAgentErrorText } from "@/lib/agent-job-errors"
+import { publicFailureCode, sanitizeAgentErrorText } from "@/lib/agent-job-errors"
 import { assertProviderAllowed } from "@/lib/auth/rbac"
 import { suspendForApproval } from "@/lib/agent-intervention"
 import { JobAwaitingApproval, JobCheckpointWriteError } from "@/lib/agent/job-step-checkpoint"
@@ -83,11 +84,12 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       await publishStagedResult()
       return
     }
-    const run = job.runConfig as Omit<JobSubmission, "userInput" | "provider">
+    const run = job.runConfig as AcceptedRun
     const provider = job.provider as JobSubmission["provider"]
     const organizationId = job.organizationId ?? job.userId
     const allowedProviders = await assertProviderAllowed(organizationId, provider.providerId)
     const hosted = isHostedMode()
+    checkAcceptedTerms(job.input, provider, run, attempt, hosted, process.env.SCHOLAR_HOSTED_CHARGES_APPROVED === "1")
     const upstream = provider.providerId === "ollama" ? process.env.AGENT_OLLAMA_BASE_URL : undefined
     if (hosted && provider.providerId === "ollama" && !upstream) throw new Error("ServerOllamaNotConfigured")
     const runtimeKeys = await storedRuntimeKeys(job.userId)
@@ -176,7 +178,8 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
 
     signal.throwIfAborted()
     const result = await runAgentOnServer({
-      userId: job.userId, jobId: id, executionAttempt: attempt, interventionSessionId: id,
+      userId: job.userId, jobId: id, executionAttempt: attempt, interventionSessionId: id, workerGeneration: generation,
+      legacySettlement: run.meteringVersion === undefined,
       userInput: job.input, activeProvider: { ...provider, ...(upstream ? { baseUrl: upstream } : {}) },
       organizationId, allowedProviders, runtimeKeys,
       projectId: run.projectId, chatHistory: run.chatHistory, inference: run.inference, planRetryMessage: run.planRetryMessage, signal,
@@ -229,9 +232,7 @@ export async function executeAgentJob(id: string, requestedAttempt?: number, eve
       console.error("[agent job] progress or approval write failed", id)
     }
     const replan = error instanceof WorkflowPlanParseError
-    const message = replan ? "WorkflowPlanParseError" : error instanceof Error && error.message === "MissingApiKey"
-      ? "MissingApiKey"
-      : "AgentJobExecutionFailed"
+    const message = replan ? "WorkflowPlanParseError" : publicFailureCode(error)
     if (!job) throw new Error("AgentJobClaimFailed")
     try {
       const result = await failStreamJob(id, message, job.executionAttempt, replan ? "replan" : undefined, generation)

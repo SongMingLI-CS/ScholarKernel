@@ -1,7 +1,9 @@
+import { guardConversationRemoval } from "@/lib/conversation-jobs"
 import { jsonError, jsonOk, parseJsonBody } from "@/lib/api-utils"
 import { conversationOwnerWhere, resolveUserIdFromRequest } from "@/lib/auth-user"
 import type { CreateMessageBody } from "@/lib/db-types"
 import { withPersonalOrganization } from "@/lib/auth/tenant"
+import { parseMessageMetadata } from "@/lib/db-types"
 import { normalizeSources } from "@/lib/source-metadata"
 
 type RouteCtx = { params: Promise<{ id: string }> }
@@ -38,7 +40,7 @@ export async function POST(req: Request, ctx: RouteCtx) {
           ? (body.metadata as { sources?: unknown }).sources
           : undefined
       )
-      const metadata = sources.length ? { sources } : undefined
+      let metadata: ReturnType<typeof parseMessageMetadata> | undefined = sources.length ? { sources } : undefined
 
       // 归属校验只覆盖了 conversationId，管不到 messageId。
       // 而下面 upsert 的 `where: { id: messageId }` 只按主键定位 —— 不校验的话，
@@ -47,8 +49,10 @@ export async function POST(req: Request, ctx: RouteCtx) {
       if (messageId) {
         const existing = await tx.message.findUnique({
           where: { id: messageId },
-          select: { conversationId: true },
+          select: { conversationId: true, metadata: true },
         })
+        const canvas = parseMessageMetadata(existing?.metadata).canvas
+        if (canvas) metadata = { ...metadata, canvas }
         if (existing && existing.conversationId !== conversationId) {
           return jsonError("Message id already in use", 409)
         }
@@ -68,7 +72,7 @@ export async function POST(req: Request, ctx: RouteCtx) {
               update: {
                 content: body.content,
                 role,
-                ...(metadata !== undefined ? { metadata } : {}),
+                metadata: metadata ?? {},
               },
             })
           : tx.message.create({
@@ -102,12 +106,8 @@ export async function DELETE(req: Request, ctx: RouteCtx) {
     const userId = await resolveUserIdFromRequest(req)
     if (!userId) return jsonError("Unauthorized", 401)
     return await withPersonalOrganization(userId, async tx => {
-      const conversation = await tx.conversation.findFirst({
-        where: { id: conversationId, ...conversationOwnerWhere(userId) },
-        select: { id: true },
-      })
-      if (!conversation) return jsonError("Conversation not found", 404)
-
+      const blocked = await guardConversationRemoval(tx, userId, conversationId)
+      if (blocked) return blocked
       await Promise.all([
         tx.message.deleteMany({ where: { conversationId } }),
         tx.conversation.update({

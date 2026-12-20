@@ -21,7 +21,9 @@ const { calls, run, bill, trace, search } = vi.hoisted(() => {
 vi.mock("../trace", () => ({ traced: trace }))
 vi.mock("../billing/token-audit", () => ({ createTokenUsageRecorder: () => ({ assertHealthy: bill }) }))
 vi.mock("../agent-executor", () => ({ AgentExecutor: class { run = run } }))
-vi.mock("../agent/llm-utils", () => ({ runtimeKeysFromEnv: () => ({}) }))
+vi.mock("../agent/llm-utils", async importOriginal => ({
+  ...await importOriginal<typeof import("../agent/llm-utils")>(), runtimeKeysFromEnv: () => ({}),
+}))
 vi.mock("../retrieval/hybrid-search", () => ({ hybridSearch: search }))
 vi.mock("../llm/model-router", () => ({ createModelPolicy: vi.fn(), restrictModelKeys: () => ({}) }))
 vi.mock("../tools/file-tool", () => ({ createFileTool: vi.fn() }))
@@ -59,4 +61,19 @@ it("passes the actual caller signal and a smaller ordinary-answer candidate budg
   expect(search).toHaveBeenCalledWith(expect.objectContaining({ limit: 8, signal: controller.signal }))
   await runAgentOnServer({ ...input, userInput: "对比这两篇论文" })
   expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 16 }))
+})
+
+it("keeps a terminal generation failure and never replans after a lost accounting receipt", async () => {
+  const { IncompleteOutputError } = await import("../agent/llm-utils")
+  const first = new IncompleteOutputError("length")
+  const lost = new Error("billing failed")
+  bill.mockImplementation(() => { throw lost })
+  try {
+    run.mockRejectedValueOnce(first)
+    await expect(runAgentOnServer(input)).rejects.toBe(first)
+    run.mockRejectedValueOnce(new Error("plan failed"))
+    await expect(runAgentOnServer(input)).rejects.toBe(lost)
+  } finally {
+    bill.mockReset()
+  }
 })

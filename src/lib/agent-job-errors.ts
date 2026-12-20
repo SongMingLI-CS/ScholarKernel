@@ -50,3 +50,38 @@ export function serializeAgentJobError(e: unknown): SerializedAgentJobError {
   const message = sanitizeAgentErrorText(String(e))
   return { errorMessage: message, errorStack: "" }
 }
+
+export function canResumeFailure(message: string | null) {
+  return message !== "EvidenceChanged" && message !== "UnverifiedCompletion"
+}
+
+const jobFailures = {
+  UnverifiedCompletion: ["无法确认暂存回答已完成，未发布文稿。请核对已发生用量并新建任务。", "The staged answer could not be verified. Check recorded usage and start a new task."],
+  EvidenceChanged: ["项目证据或引用映射已变化，请新建任务重新生成。", "Evidence changed. Start a new task to regenerate."],
+  ProviderNotAllowed: ["当前组织未授权所需模型。请检查模型设置。", "The required model is not allowed. Check your model settings."],
+  MissingApiKey: ["缺少模型凭据，请检查模型设置。", "Model credentials are missing. Check settings."],
+  OutputTruncated: ["回答已达到输出上限，未保存为完整结果。请缩小范围或调整上限后重新生成。", "Output limit reached. Narrow the request or change the limit."],
+  NoEvidence: ["未找到可引用的证据。请调整检索词或补充文献。", "No citable evidence. Refine the query or add sources."],
+  IncompleteOutput: ["模型未返回完整回答，未发布草稿。请检查模型状态后再试。", "Incomplete model response. No draft was published."],
+  AgentJobTimedOut: ["任务已超时。继续前请核对已完成步骤和费用。", "Task timed out. Check completed steps and charges before resuming."],
+  UsageAccountingUnavailable: ["用量记录未确认，请先核对用量。", "Usage recording was not confirmed. Check usage before resuming."],
+  HostedChargesPaused: ["托管收费已暂停，本轮已按记录结算。请核对费用后再继续。", "Hosted billing paused. Check recorded charges before resuming."],
+  BillingTermsChanged: ["计费条件已变化，本轮未继续调用模型。请核对费用与新预留后再继续。", "Billing terms changed. Check prior charges and the new hold before resuming."],
+  HostedChargesDisabled: ["当前未开放托管收费任务，本次未受理。", "Paid hosted jobs are disabled. No new job was accepted."],
+  JobQueueDisabled: ["当前未启用任务队列，本次未受理。", "The job queue is disabled. No new job was accepted."],
+  UnapprovedPrice: ["模型尚无已批准的计价规则，请选择已定价的模型。", "Select a model with an approved price."],
+  AgentJobExecutionFailed: ["任务执行失败，请重试。", "The task failed. Please try again."],
+}
+
+export function publicFailureCode(error: unknown) {
+  const value = error instanceof Error ? error.message : ""
+  if (value === "IncompleteOutput:length") return "OutputTruncated"
+  if (value === "IncompleteOutput:no_evidence") return "NoEvidence"
+  if (value.startsWith("IncompleteOutput:")) return "IncompleteOutput"
+  return Object.hasOwn(jobFailures, value) ? value : "AgentJobExecutionFailed"
+}
+
+export function jobFailureText(code: string, english: boolean) {
+  const key = Object.hasOwn(jobFailures, code) ? code as keyof typeof jobFailures : "AgentJobExecutionFailed"
+  return jobFailures[key][english ? 1 : 0]
+}

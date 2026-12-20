@@ -36,6 +36,8 @@ export type AgentExecutorDeps = {
   activeProvider: ActiveProviderConfig
   userId?: string
   jobId?: string
+  perCallMetering?: boolean
+  meteredSearch?: import("@/lib/billing/call-meter").MeteredSearch
   /** 异步写入 Token 审计；由 agent-server-run 注入 */
   recordTokenUsage?: (input: RecordTokenUsageInput) => void | Promise<void>
   /** 人类介入会话键（客户端 runId 或服务端 jobId） */
@@ -84,6 +86,8 @@ export type AgentExecutorHooks = {
 }
 
 export type SubtaskResult = {
+  /** Set by the executor, never inferred from a model's text field. */
+  resultKind?: "answer" | "chair" | "review" | "material" | "diagnostic"
   id: string
   ok: boolean
   summary: string

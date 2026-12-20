@@ -34,7 +34,13 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await decideApproval({ jobId: sessionId, userId, nodeId, action, instruction })
+    if ((body.approvalId !== undefined || body.attempt !== undefined) &&
+      (typeof body.approvalId !== "string" || !body.approvalId || !Number.isSafeInteger(body.attempt))) {
+      return jsonError("Invalid approval reference", 400)
+    }
+    const result = await decideApproval({ jobId: sessionId, userId, nodeId, action, instruction,
+      ...(typeof body.approvalId === "string" ? { approvalId: body.approvalId, attempt: Number(body.attempt) } : {}),
+    })
     if (!result) return jsonError("Pending approval not found", 404)
     after(() => dispatchAgentJob(result.job, "resume_job"))
     return jsonOk({ ok: true, nodeId, action, prunedNodes: result.prunedNodes })
@@ -55,8 +61,8 @@ export async function GET(req: Request) {
   try {
     const pending = await getPendingApproval(sessionId, userId)
     return jsonOk(pending ? {
-      pending: true, nodeId: pending.nodeId, reason: pending.reason,
-      createdAt: pending.createdAt.getTime(), expiresAt: pending.expiresAt.getTime(),
+      pending: true, approvalId: pending.id, attempt: pending.attempt, nodeId: pending.nodeId, reason: pending.reason,
+      checkedAt: pending.checkedAt.getTime(), createdAt: pending.createdAt.getTime(), expiresAt: pending.expiresAt.getTime(),
     } : { pending: false }, { headers: { "Cache-Control": "no-store" } })
   } catch {
     console.error("[agent approval] pending lookup failed")

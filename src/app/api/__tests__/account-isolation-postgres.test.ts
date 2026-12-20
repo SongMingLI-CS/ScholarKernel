@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { describe, expect, it, vi } from "vitest"
+import { reservationFor, reservationHeader } from "@/lib/billing/reservation"
 
-const actor = vi.hoisted(() => ({ id: "", after: vi.fn(), checkout: vi.fn(async () => ({ checkoutUrl: "https://checkout.test" })) }))
+const actor = vi.hoisted(() => ({ id: "", after: vi.fn(), checkout: vi.fn(async () => ({ sessionId: "cs_" + randomUUID(), checkoutUrl: "https://checkout.test" })) }))
 vi.mock("@/auth", () => ({ auth: async () => actor.id ? { user: { id: actor.id } } : null }))
 vi.mock("next/server", async original => ({ ...await original<typeof import("next/server")>(), after: actor.after }))
 vi.mock("@/lib/billing/payment-provider", () => ({ getBillingProvider: () => ({ createCheckout: actor.checkout }) }))
@@ -18,6 +19,9 @@ function request(path: string, method = "GET", body?: unknown) {
 describe.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("account boundaries on PostgreSQL", () => {
   it("authenticates before consuming a conversation write payload", async () => {
     vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
+    vi.stubEnv("SCHOLAR_CHECKOUT_APPROVED", "1")
+    vi.stubEnv("STRIPE_TOPUP_USD_CENTS", "500")
     actor.id = ""
     try {
       const messages = await import("../conversations/[id]/messages/route")
@@ -36,6 +40,9 @@ describe.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("account boundaries on P
 
   it("isolates API reads, writes, SSE, approvals, settings, and billing despite a forged user or resource ID", async () => {
     vi.stubEnv("SCHOLAR_HOSTED_MODE", "1")
+    vi.stubEnv("SCHOLAR_HOSTED_CHARGES_APPROVED", "1")
+    vi.stubEnv("SCHOLAR_CHECKOUT_APPROVED", "1")
+    vi.stubEnv("STRIPE_TOPUP_USD_CENTS", "500")
     const a = randomUUID()
     const b = randomUUID()
     actor.id = a
@@ -66,12 +73,13 @@ describe.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("account boundaries on P
       const msg = await prisma.message.create({ data: { conversationId: other.id, role: "user", content: "private" } })
       const doc = await prisma.document.create({ data: { conversationId: other.id, content: "private" } })
       const input = { userInput: "private", provider: { providerId: "openai" as const, model: "gpt-4o" } }
-      const waiting = await submitAgentJob(b, input, null)
+      const confirmation = reservationHeader(reservationFor(input.userInput, input.provider, {}, 1))
+      const waiting = await submitAgentJob(b, input, null, confirmation)
       await claimAgentJob(waiting.id, 1)
       await suspendForApproval(waiting.id, b, 1, "peer_review:decision", {
         sessionId: waiting.id, nodeId: "peer-r3", status: "pending_approval", reason: "private",
       })
-      const failed = await submitAgentJob(b, input, null)
+      const failed = await submitAgentJob(b, input, null, confirmation)
       await claimAgentJob(failed.id, 1)
       await failStreamJob(failed.id, "fixture", 1)
       const account = await prisma.userBilling.findUniqueOrThrow({ where: { userId: b } })
@@ -90,16 +98,20 @@ describe.runIf(process.env.SCHOLAR_TEST_JOB_DB === "1")("account boundaries on P
       const write = { id: msg.id, role: "user", content: "overwritten" }
       expect((await messages.POST(request(path + "/messages", "POST", write), ctx)).status).toBe(404)
       expect((await messages.POST(request(path + "/messages", "POST", write), context(own.id))).status).toBe(409)
-      expect((await documents.POST(request(path + "/documents", "POST", write), ctx)).status).toBe(404)
+      expect((await documents.POST(request(path + "/documents", "POST", write), ctx)).status).toBe(400)
+      const validDraft = { clientDraftId: randomUUID(), title: "draft", content: "overwritten" }
+      expect((await documents.POST(request(path + "/documents", "POST", validDraft), ctx)).status).toBe(404)
       for (const id of [own.id, other.id]) {
-        const updated = await document.PATCH(request(path + "/documents/" + doc.id, "PATCH", write), {
+        const updated = await document.PATCH(request(path + "/documents/" + doc.id, "PATCH", { baseVersion: 1, content: "overwritten" }), {
           params: Promise.resolve({ id, docId: doc.id }),
         })
         expect(updated.status).toBe(404)
       }
-      expect((await jobs.POST(request("agent/jobs", "POST", {
+      const deniedSubmission = request("agent/jobs", "POST", {
         ...input, conversationId: other.id, assistantMessageId: randomUUID(),
-      }))).status).toBe(404)
+      })
+      deniedSubmission.headers.set("X-Scholar-Reservation", confirmation)
+      expect((await jobs.POST(deniedSubmission)).status).toBe(404)
       const job = "agent/jobs/" + waiting.id
       expect((await status.GET(request(job), context(waiting.id))).status).toBe(404)
       expect((await stream.GET(request(job + "/stream"), context(waiting.id))).status).toBe(404)

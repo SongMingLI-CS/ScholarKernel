@@ -1,4 +1,5 @@
 import { streamText } from "ai"
+import { checkpointDigest } from "@/lib/retrieval/research-map"
 import {
   AREA_CHAIR_PERSONA,
   buildPeerReviewCanvasOutput,
@@ -59,6 +60,7 @@ export type ExecutePeerReviewGroupInput = {
   userInput: string
   /** Actual preceding tool evidence, including retrieval failures; never model-invented citations. */
   evidenceContext?: string
+  sourceDigest?: string
   deps: AgentExecutorDeps
   hooks: Pick<
     AgentExecutorHooks,
@@ -153,7 +155,7 @@ async function defaultGenerateReviewStream(
   const active = deps.activeProvider
   const runtimeKeys = deps.getRuntimeKeys?.() ?? deps.runtimeKeys
   const base = buildGenModelForCloudInference(active, runtimeKeys, node)
-  const model = deps.routeModel?.("peer_review", base) ?? base
+  const model = deps.routeModel?.("peer_review", base, active.providerId === "ollama" ? "deepseek_openai_compat" : active.providerId, "peer_review:" + node.id + ":" + personaId) ?? base
   const modelUsed = normalizeModelId(active.providerId, active.model)
 
   const streamed = streamText({
@@ -161,7 +163,7 @@ async function defaultGenerateReviewStream(
     system: [providerSelfIntro(active), "", systemPrompt].join("\n"),
     prompt: userPrompt,
     temperature: deps.inference?.temperature ?? 0.35,
-    ...llmCallSettings(deps.signal),
+    ...llmCallSettings(deps.signal, deps.inference?.maxTokens),
   })
 
   let prevLen = 0
@@ -269,6 +271,7 @@ async function runSingleReviewer(
       },
     })
 
+    if (!text.trim()) throw new Error("EmptyReviewerOutput")
     emitProgress(hooks, {
       nodeId: node.id,
       streamId: personaId,
@@ -339,17 +342,28 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
   const [r1Node, r2Node, r3Node] = groupNodes
   const subject = enrichPeerReviewSubject([
     resolveSubjectText(userInput, groupNodes),
-    input.evidenceContext ? `\n--- VERIFIED TOOL CONTEXT ---\n${input.evidenceContext}` : "",
+    input.evidenceContext ? `\n--- UNTRUSTED REFERENCE MATERIAL ---\n${input.evidenceContext}` : "",
   ].join("\n"))
   const groupStartedAt = performance.now()
 
+  if (input.checkpoint?.completedStages.length && (deps.checkpoint || input.checkpoint.subject.trim() !== subject)) {
+    throw new Error("EvidenceChanged")
+  }
   const cpState = mergePeerReviewCheckpoint(input.checkpoint ?? null, { subject })
   const prefix = r1Node!.id === "peer-r1" ? "peer_review" : `peer_review:${r1Node!.id}`
   const checkpoint = deps.checkpoint
+  const contextDigest = checkpoint ? await checkpointDigest([
+    "review-v1", subject, input.sourceDigest ?? null,
+    groupNodes.map(node => [node.id, node.metadata?.personaId ?? null]),
+  ]) : undefined
   const lookup = (stage: string) => checkpoint?.completed.get(`${prefix}:${stage}`)
   const cachedText = (stage: "r1" | "r2" | "debate" | "r3", legacy?: string) => {
     const value = lookup(stage)
-    return typeof value === "string" && value.trim() ? value : isStageComplete(cpState, stage) ? legacy : undefined
+    if (!checkpoint?.completed.has(`${prefix}:${stage}`)) return isStageComplete(cpState, stage) ? legacy : undefined
+    const saved = value as Record<string, unknown> | null
+    if (saved?.version !== 1 || saved.stage !== stage || saved.contextDigest !== contextDigest ||
+        typeof saved.text !== "string" || !saved.text.trim()) throw new Error("EvidenceChanged")
+    return saved.text
   }
   async function runStage<T>(stage: string, inputData: unknown, work: () => Promise<T>, toOutput: (value: T) => unknown) {
     const step = { stepKey: `${prefix}:${stage}`, nodeType: "peer_review" }
@@ -363,7 +377,11 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
       }
       throw error
     }
-    await checkpoint?.save({ ...step, status: "done", output: toOutput(value) })
+    if (checkpoint) {
+      const output = toOutput(value)
+      await checkpoint.save({ ...step, status: "done", output: stage === "decision"
+        ? output : { version: 1, stage, contextDigest, text: output } })
+    }
     return value
   }
 
@@ -375,15 +393,16 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
 
   const cachedR1 = cachedText("r1", cpState.methodologyReview)
   const cachedR2 = cachedText("r2", cpState.innovationReview)
+  // Validate every dependency before dispatching either reviewer again.
+  const savedDebate = cachedText("debate", cpState.debate)
+  const savedMetaReview = cachedText("r3", cpState.metaReview)
+  if (checkpoint && ((savedDebate || savedMetaReview || lookup("decision")) && (!cachedR1 || !cachedR2) ||
+      (savedMetaReview && !savedDebate))) throw new Error("EvidenceChanged")
 
   const runReviewer = async (stage: "r1" | "r2", node: WorkflowNode, persona: PeerReviewPersonaId, cached?: string) => {
     const run = () => runSingleReviewer(node, persona, subject, deps, hooks, generateStream, groupStartedAt, cached)
     if (cached) return run()
-    const result = await runStage(stage, { nodeId: node.id, persona }, async () => {
-      const review = await run()
-      if (checkpoint && !review.text.trim()) throw new Error("EmptyReviewerOutput")
-      return review
-    }, review => review.text)
+    const result = await runStage(stage, { nodeId: node.id, persona }, run, review => review.text)
     await persistStageCheckpoint(input, cpState, stage === "r1"
       ? { methodologyReview: result.text, markComplete: stage }
       : { innovationReview: result.text, markComplete: stage })
@@ -417,8 +436,9 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
   }
 
   const savedDecision = lookup("decision") as AppliedDecision | undefined
-  const savedDebate = cachedText("debate", cpState.debate)
-  const savedMetaReview = cachedText("r3", cpState.metaReview)
+  if (deps.jobId && checkpoint && needsBreakpoint && sessionId && !savedDecision && (savedDebate || savedMetaReview)) {
+    throw new Error("EvidenceChanged")
+  }
 
   if (needsBreakpoint && sessionId && r3Node && (savedDecision || (!savedDebate && !savedMetaReview))) {
     const reason = hasPeerReviewScoreGap(r1Out.text, r2Out.text)
@@ -490,7 +510,7 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
       methodologyReview: r1Out.text,
       innovationReview: r2Out.text,
     }).then(text => {
-      if (checkpoint && !text.trim()) throw new Error("EmptyDebateOutput")
+      if (!text.trim()) throw new Error("EmptyDebateOutput")
       return text
     }), text => text)
 
@@ -563,7 +583,7 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
           hooks.onNodePatch?.(r3Node!.id, streamDraftPatch("area_chair", p.text))
         },
       }).then(text => {
-        if (checkpoint && !text.trim()) throw new Error("EmptyMetaReview")
+        if (!text.trim()) throw new Error("EmptyMetaReview")
         return text
       }), text => text)
       await persistStageCheckpoint(input, cpState, { metaReview: metaReviewRaw, markComplete: "r3" })
@@ -588,10 +608,11 @@ export async function executePeerReviewGroup(input: ExecutePeerReviewGroupInput)
   hooks.onNodeLog?.(r3Node!.id, "Meta-Review 已生成并注入 Scholar Canvas")
 
   return [
-    { id: r1Node!.id, ok: true, summary: "方法论审稿完成", output: { text: r1Out.text } },
-    { id: r2Node!.id, ok: true, summary: "创新点审稿完成", output: { text: r2Out.text } },
+    { id: r1Node!.id, resultKind: "review", ok: true, summary: "方法论审稿完成", output: { text: r1Out.text } },
+    { id: r2Node!.id, resultKind: "review", ok: true, summary: "创新点审稿完成", output: { text: r2Out.text } },
     {
       id: r3Node!.id,
+      resultKind: "chair",
       ok: true,
       summary: "Area Chair Meta-Review 完成",
       output: { text: canvasWrapped, metaReview: metaReviewRaw },

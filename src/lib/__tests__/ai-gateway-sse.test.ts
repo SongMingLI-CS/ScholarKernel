@@ -54,6 +54,19 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {})
 })
 
+it("keeps malformed events out of logs and excludes Gemini thought segments", async () => {
+  fetchMock.mockResolvedValue(sseResponse([
+    'data: {"privateFixture":\n\n',
+    'data: {"candidates":[{"content":{"parts":[{"text":"internal","thought":true},{"text":"public"}]}}]}\n\n',
+  ]))
+  const result = generateStream({
+    provider: { providerId: "google", model: "gemini-2.0-flash" },
+    messages: [{ role: "user", content: "hi" }], apiKey: API_KEY,
+  })
+  await expect(collect(result)).resolves.toBe("public")
+  expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("privateFixture")
+})
+
 afterEach(() => {
   fetchMock.mockReset()
 })
@@ -119,4 +132,12 @@ describe("mergeAbortSignals 的降级路径", () => {
       expect(caller.signal.aborted).toBe(false)
     })
   })
+})
+
+it("does not turn process-only fragments into public text", async () => {
+  fetchMock.mockResolvedValue(sseResponse([
+    'data: {"choices":[{"delta":{"reasoning_content":"scratch"}}]}\n\n',
+    openAiFrame("public"), "data: [DONE]\n\n",
+  ]))
+  await expect(collect(runStream())).resolves.toBe("public")
 })
