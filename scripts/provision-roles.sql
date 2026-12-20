@@ -21,6 +21,8 @@ GRANT USAGE ON SCHEMA public TO :"app_role", :"worker_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON "Account", "User", "Session", "VerificationToken",
   "Conversation", "Message", "OrganizationMember", "DocumentEditor", "Project", "LibraryDocument"
   TO :"app_role";
+GRANT SELECT, INSERT ON "PaymentIntent" TO :"app_role";
+GRANT UPDATE ("sessionId", "status", "updatedAt") ON "PaymentIntent" TO :"app_role";
 GRANT SELECT, INSERT, UPDATE ON "Organization", "UserSetting" TO :"app_role";
 GRANT SELECT, INSERT ON "Workspace", "Document", "DocumentRevision", "AgentJob", "BillingWebhookEvent"
   TO :"app_role";
@@ -37,7 +39,7 @@ GRANT EXECUTE ON FUNCTION sk_lock_retention_policy(text) TO :"worker_role";
 GRANT SELECT, UPDATE ON "AgentJob" TO :"app_role", :"worker_role";
 GRANT SELECT, INSERT, UPDATE ON "AgentJobStep", "HumanIntervention", "UserBilling"
   TO :"app_role", :"worker_role";
-GRANT SELECT, INSERT ON "AgentJobEvent", "AuditLog", "BillingLedger", "TokenAuditLog"
+GRANT SELECT, INSERT ON "AgentJobEvent", "AuditLog", "BillingLedger", "TokenAuditLog", "ProviderCall"
   TO :"app_role", :"worker_role";
 GRANT SELECT, INSERT, DELETE ON "PendingObjectDeletion" TO :"app_role", :"worker_role";
 
@@ -60,9 +62,9 @@ SELECT NOT EXISTS (
   SELECT FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND (
     (c.relname IN ('sk_agent_queue','sk_document_queue','sk_retention_queue','sk_rotation_queue','DocumentIngestCheckpoint')
       AND has_table_privilege(:'app_role', c.oid, 'SELECT,INSERT,UPDATE,DELETE'))
-    OR (c.relname IN ('User','Account','Session','VerificationToken','BillingWebhookEvent')
+    OR (c.relname IN ('User','Account','Session','VerificationToken','BillingWebhookEvent','PaymentIntent')
       AND has_table_privilege(:'worker_role', c.oid, 'SELECT,INSERT,UPDATE,DELETE'))
-    OR (c.relname IN ('AuditLog','BillingLedger','TokenAuditLog')
+    OR (c.relname IN ('AuditLog','BillingLedger','TokenAuditLog','ProviderCall')
       AND (has_table_privilege(:'app_role', c.oid, 'UPDATE,DELETE,TRUNCATE')
         OR has_table_privilege(:'worker_role', c.oid, 'UPDATE,DELETE,TRUNCATE')))
   )

@@ -84,7 +84,7 @@ it("requires draining on schema or grants changes and blocks divergence or in-pl
 it("uses an explicit build context and keeps dev dependencies and migration SQL out of the Worker stage", () => {
   const docker = text("Dockerfile")
   const ignore = text(".dockerignore")
-  expect(ignore.split("\n").filter(line => line && !line.startsWith("#"))[0]).toBe("**")
+  expect(ignore.split(/\r?\n/).filter(line => line && !line.startsWith("#"))[0]).toBe("**")
   expect(ignore).toContain("**/.env*")
   expect(ignore).toContain("**/*.pem")
   expect(docker).not.toMatch(/^COPY\s+\.\s/m)

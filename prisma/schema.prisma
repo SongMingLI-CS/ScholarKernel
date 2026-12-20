@@ -27,6 +27,7 @@ model User {
   agentJobs     AgentJob[]
   billing       UserBilling?
   tokenAuditLogs TokenAuditLog[]
+  providerCalls ProviderCall[]
 }
 
 model Account {
@@ -65,6 +66,9 @@ model VerificationToken {
 // --- Application models ---
 
 model Conversation {
+  importReceipt String?
+  importDigest  String?
+  @@unique([userId, importReceipt])
   organizationId String?
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
   @@index([organizationId])
@@ -82,6 +86,8 @@ model Conversation {
 }
 
 model Document {
+  clientDraftId String?
+  @@unique([conversationId, clientDraftId])
   editors DocumentEditor[]
   revisions DocumentRevision[]
   organizationId String?
@@ -152,6 +158,10 @@ model AgentJob {
   idempotencyKey String?
   requestHash    String?
   runConfig      Json?
+  /// Write-through lookup keys only. Access always requires the live conversation and message.
+  conversationId     String?
+  assistantMessageId String?
+  @@index([userId, conversationId, createdAt(sort: Desc), id(sort: Desc)], map: "AgentJob_conversation_page_idx")
   eventSequence  Int       @default(0)
   quotaHoldTokens Int      @default(0)
   executionDeadline DateTime?
@@ -238,6 +248,13 @@ model TokenAuditLog {
   outputTokens   Int      @default(0)
   calculatedCost Float    @default(0)
   calculatedCostMicroUsd BigInt @default(0)
+  estimatedCostMicroUsd BigInt?
+  callId         String? @unique
+  priceVersion   String?
+  priceSource    String?
+  canonicalModel String?
+  measurement    String?
+  outcome        String?
   idempotencyKey String? @unique
   executionAttempt Int?
   ttftMs         Int?
@@ -245,6 +262,42 @@ model TokenAuditLog {
 
   @@index([userId, createdAt])
   @@index([userId, jobId])
+}
+
+// Append a start before dispatch. Its optional completion is the unique callId in TokenAuditLog.
+// No prompt, model response, provider credentials or raw exceptions belong here.
+model ProviderCall {
+  id               String @id
+  userId           String
+  user             User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobId            String?
+  executionAttempt Int?
+  workerGeneration Int?
+  maxOutputTokens  Int?
+  outputLimitPolicyVersion Int?
+  stepKey          String?
+  role             String
+  provider         String
+  model            String
+  startedAt        DateTime @default(now())
+
+  @@index([userId, jobId, executionAttempt])
+}
+
+// Minimal retained reconciliation record. Deliberately independent of the erasable User row.
+model PaymentIntent {
+  id             String @id @default(cuid())
+  userId         String
+  requestKey     String
+  sessionId      String? @unique
+  amountMicroUsd BigInt
+  status         String
+  reviewAt       DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([userId, requestKey])
+  @@index([userId, status, reviewAt])
 }
 
 enum BillingLedgerType {
@@ -437,6 +490,7 @@ model DocumentChunk {
   ordinal      Int
   text         String
   page         Int?
+  pageBasis    String?
   bbox         Json?
   sectionTitle String?
   embedding    Unsupported("vector(1536)")?

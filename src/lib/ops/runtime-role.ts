@@ -22,9 +22,26 @@ export async function verifyDatabaseRole(role: Role, db: Database) {
       AND row_security_active('public."Conversation"')
       AND row_security_active('public."Message"')
       AND row_security_active('public."AgentJob"')
+      AND EXISTS (
+        SELECT FROM pg_catalog.pg_index i
+        WHERE i.indrelid = 'public."AgentJob"'::regclass
+          AND i.indexrelid = to_regclass('public."AgentJob_conversation_page_idx"')
+          AND i.indisready AND i.indisvalid
+      )
+      AND EXISTS (
+        SELECT FROM pg_catalog.pg_constraint c
+        WHERE c.conrelid = 'public."AgentJob"'::regclass
+          AND c.conname = 'AgentJob_target_matches_config' AND c.convalidated
+      )
       AND row_security_active('public."UserBilling"')
       AND row_security_active('public."LibraryDocument"')
       AND row_security_active('public."UserSetting"')
+      AND row_security_active('public."ProviderCall"')
+      AND row_security_active('public."TokenAuditLog"')
+      AND row_security_active('public."BillingLedger"')
+      AND has_table_privilege('public."ProviderCall"', 'INSERT')
+      AND has_table_privilege('public."ProviderCall"', 'SELECT')
+      AND NOT has_table_privilege('public."ProviderCall"', 'UPDATE,DELETE,TRUNCATE')
       AND has_table_privilege('public."AgentJob"', 'SELECT')
       AND has_table_privilege('public."AgentJob"', 'UPDATE')
       AND NOT has_table_privilege('public."AuditLog"', 'UPDATE,DELETE,TRUNCATE')
@@ -41,11 +58,17 @@ export async function verifyDatabaseRole(role: Role, db: Database) {
         AND has_table_privilege('public."DocumentIngestCheckpoint"', 'DELETE')
         AND has_function_privilege('public.sk_lock_retention_policy(text)', 'EXECUTE')
         AND NOT has_function_privilege('public.sk_document_editors(text, text[])', 'EXECUTE')
+        AND NOT has_table_privilege('public."PaymentIntent"', 'SELECT,INSERT,UPDATE,DELETE')
         AND NOT has_table_privilege('public."User"', 'SELECT,INSERT,UPDATE,DELETE')
         AND NOT has_table_privilege('public."Account"', 'SELECT,INSERT,UPDATE,DELETE')
         AND NOT has_table_privilege('public."Session"', 'SELECT,INSERT,UPDATE,DELETE')
       ELSE
-        has_table_privilege('public."User"', 'SELECT')
+        row_security_active('public."PaymentIntent"')
+        AND has_table_privilege('public."PaymentIntent"', 'INSERT')
+        AND has_table_privilege('public."PaymentIntent"', 'SELECT')
+        AND has_column_privilege('public."PaymentIntent"', 'status', 'UPDATE')
+        AND NOT has_column_privilege('public."PaymentIntent"', 'amountMicroUsd', 'UPDATE')
+        AND has_table_privilege('public."User"', 'SELECT')
         AND has_table_privilege('public."Account"', 'SELECT')
         AND has_table_privilege('public."Session"', 'SELECT')
         AND NOT has_function_privilege('public.sk_lock_retention_policy(text)', 'EXECUTE')
