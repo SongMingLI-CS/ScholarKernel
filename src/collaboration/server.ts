@@ -6,6 +6,7 @@ import { decode } from "next-auth/jwt"
 import * as Y from "yjs"
 import { parseRoomName } from "@/lib/collaboration/room"
 import { canEditDocument, documentEditors, ticketSecret, withDocumentAccess } from "@/lib/collaboration/access"
+import { revisionMode } from "@/lib/collaboration/revision-health"
 import { sharedExtensions } from "@/lib/collaboration/extensions"
 import { htmlToMarkdown, markdownToCanvasHtml } from "@/lib/markdown-bridge"
 import { closeRoom, RoomAuthorization, type CheckSample } from "./authorization"
@@ -26,16 +27,23 @@ function snapshot(document: Y.Doc) {
 
 async function lockDocument(tx: Prisma.TransactionClient, id: string) {
   await tx.$queryRaw`SELECT id FROM "Document" WHERE id = ${id} FOR UPDATE`
-  return tx.document.findUniqueOrThrow({
+  const doc = await tx.document.findUniqueOrThrow({
     where: { id }, select: { version: true, content: true, revisions: {
-      orderBy: { version: "desc" }, take: 1, select: { version: true, state: true },
+      orderBy: { version: "desc" }, take: 1, select: { version: true, content: true, state: true },
     } },
   })
+  const latest = doc.revisions[0]
+  const snapshotVersion = latest?.state ? latest.version : latest && (await tx.documentRevision.findFirst({
+    where: { documentId: id, state: { not: null } }, select: { version: true }, orderBy: { version: "desc" },
+  }))?.version
+  return { ...doc, mode: revisionMode(doc, latest, snapshotVersion) }
 }
 
 function currentSnapshot(doc: Awaited<ReturnType<typeof lockDocument>>): Snapshot | null {
   const latest = doc.revisions[0]
-  return latest?.version === doc.version && latest.state ? { version: latest.version, state: latest.state } : null
+  if (doc.mode === "plain") return null
+  if (doc.mode !== "collaborative" || !latest?.state) throw new Error("DocumentRevisionChanged")
+  return { version: latest.version, state: latest.state }
 }
 
 // The same Markdown converted twice has different Yjs IDs. Seed once, under

@@ -67,3 +67,40 @@ export function normalizeReferenceSections(markdown: string, fallback = ""): str
   })
   return `${body.join("\n").trimEnd()}${body.some((line) => line.trim()) ? "\n\n" : ""}## 参考文献 (References)\n\n${unique.map((item) => `- ${item}`).join("\n\n")}`
 }
+
+
+/** Retain separate denominators even if a key occurs in both sections. */
+export function citationSections(markdown: string) {
+  let level = 0
+  let fence = ""
+  const prose: string[] = []
+  const references: string[] = []
+  for (const line of markdown.split("\n")) {
+    const marker = line.trim().match(/^(`{3,}|~{3,})/)
+    if (marker) {
+      if (!fence) fence = marker[1]
+      else if (fence[0] === marker[1][0] && marker[1].length >= fence.length) fence = ""
+      continue
+    }
+    if (fence) continue
+    const heading = line.trim().match(/^(#{1,6})\s+(.+?)\s*#*$/)
+    const title = (heading?.[2] ?? line.trim()).replace(/^\*{2}|\*{2}$/g, "").replace(/[：:]$/, "")
+    if (/^(?:\d+[.、]?\s*)?(?:参考文献(?:\s*[（(]References[）)])?|References|Bibliography)$/i.test(title)) {
+      level = heading?.[1].length ?? 6
+      continue
+    }
+    if (heading && level && heading[1].length <= level) level = 0
+    const [before, ...after] = line.split("</scholar-canvas>")
+    if (level) references.push(before)
+    else prose.push(before)
+    if (after.length) {
+      level = 0
+      prose.push(after.join(" "))
+    }
+  }
+  return { body: prose.join("\n"), appendix: references.join("\n") }
+}
+
+export function citationBody(markdown: string) {
+  return citationSections(markdown).body
+}

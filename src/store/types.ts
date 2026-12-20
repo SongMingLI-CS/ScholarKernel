@@ -86,6 +86,8 @@ export type WorkflowNode = {
 }
 
 export type ChatMessage = {
+  citation?: import("@/lib/tools/citation-verifier").CitationSummary
+  canvas?: { documentId: string; generatedVersion: number }
   id: string
   role: "user" | "assistant" | "system"
   content: string

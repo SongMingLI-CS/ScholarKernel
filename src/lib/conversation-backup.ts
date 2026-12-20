@@ -150,3 +150,32 @@ export function parseConversationBackupPayload(raw: unknown): ConversationBackup
     conversations,
   }
 }
+
+/** Compare decoded counts before sending anything. A partial parse must be explicit. */
+export function backupPreview(raw: unknown, payload: ConversationBackupPayloadV1) {
+  const data = raw as { conversations?: unknown[] }
+  const source = Array.isArray(data?.conversations) ? data.conversations : []
+  const counts = (entries: unknown[]) => {
+    let messages = 0
+    let sources = 0
+    for (const entry of entries) {
+      const list = (entry as ConversationBackupEntry | undefined)?.messages
+      if (!Array.isArray(list)) continue
+      messages += list.length
+      for (const m of list) sources += Array.isArray(m?.sources) ? m.sources.length : m?.sources == null ? 0 : 1
+    }
+    return { messages, sources }
+  }
+  const before = counts(source)
+  const after = counts(payload.conversations)
+  return {
+    conversations: payload.conversations.length, messages: after.messages,
+    skipped: source.length - payload.conversations.length + before.messages - after.messages + before.sources - after.sources,
+  }
+}
+
+export function importEntry(entry: ConversationBackupEntry, batch: string, index: number) {
+  return { batch, index, title: entry.title, isPinned: entry.isPinned,
+    messages: entry.messages.map(({ role, content, sources }) => ({ role, content, ...(sources?.length ? { sources } : {}) })),
+  }
+}
