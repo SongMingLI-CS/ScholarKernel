@@ -152,3 +152,49 @@ dialog p{color:var(--muted);font-size:14px}
  #calcAnswer strong{font-size:clamp(15px,4.5vw,20px)}
  .reading{font-size:15px}
 }
+
+#passageDialog{width:min(860px,95vw);max-width:95vw;max-height:92vh;padding:0 26px 24px;overscroll-behavior:contain}
+#passageDialog .dialogHead{position:sticky;top:0;background:white;z-index:3;padding:15px 0 12px;border-bottom:1px solid var(--line)}
+#passageDialog .dialogHead h2{margin:0}
+#passageDialog .restore{margin-top:14px}
+#passageDialog h3{font:600 17px/1.45 "Segoe UI","Microsoft YaHei",sans-serif;margin:4px 0;color:var(--pine);overflow-wrap:anywhere}
+.passageIntro{margin:12px 0 6px}
+#passageStatus{font-weight:600;color:var(--pine);font-size:14px;min-height:1.6em}
+#passageStatus[data-error="true"]{color:#993b1d}
+.passageMeta,#blockMap,.limits,.limits label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.passageMeta{justify-content:space-between;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+#passageImage{display:block;width:100%;margin:10px auto;box-shadow:0 0 0 1px var(--line)}
+#passageImage[hidden]{display:none}
+#blockMap{gap:5px;margin-top:9px}
+#blockMap span{padding:4px 9px;border-radius:6px;font:13px/1.45 Consolas,monospace;background:#f3f5f4;color:#455b56}
+#blockMap .focus,#passageText .focus{background:#d9efe4;color:#113d32}
+#passageDialog .guide,.exactMeta{margin:5px 0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#passageText,#exactText{padding:13px 17px;font:16px/1.65 Georgia,"Microsoft YaHei",serif;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;word-break:normal;border:1px solid var(--line);border-radius:8px}
+#passageText{background:#f5f7f6;max-height:26vh;user-select:text;cursor:text;min-height:80px;scrollbar-gutter:stable}
+#passageText::selection,#passageText *::selection{color:#251801;background:#ffd172}
+#passageText:focus-visible{outline:3px solid #cc8737;outline-offset:2px}
+#passageResult{margin-top:12px;border:1px solid #c9e3d5;border-radius:10px;padding:12px 14px;background:#f4faf6}
+#passageResult .passageMeta{color:var(--pine)}
+#exactText{margin-top:9px;max-height:20vh;background:#fff}
+#passageResult p{font-size:13px}
+.limits{margin-top:13px;font-size:14px;gap:9px}
+.limits input{width:6em;border:1px solid #b9ccc3;padding:6px 8px;border-radius:6px}
+.limits .primary{margin-left:auto}
+.openPassage{font-size:13px;line-height:1.8;margin-top:8px}
+#compareDialog .restoreRow{flex-wrap:wrap}
+#compareDialog .restoreRow textarea{min-width:min(100%,16em);flex:auto}
+@media(max-width:600px){
+ #passageDialog{padding:0 14px 16px}
+ #passageDialog .dialogHead{padding:10px 0}
+ #passageDialog h3{font-size:15px}
+ #passageText,#exactText{padding:9px 11px;font-size:15px}
+ #passageResult{padding:10px}
+ #blockMap{gap:4px}
+ #blockMap span{padding:3px 6px;font-size:12px}
+ .limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .limits input{width:0;flex:1;min-width:0;font-size:16px}
+ .limits button{width:100%;min-height:40px;padding:6px;font-size:13px}
+ #passageDialog .restoreRow{flex-wrap:wrap}
+ #passageDialog .restoreRow textarea{min-width:100%}
+ #passageDialog .restoreRow button{width:100%}
+}

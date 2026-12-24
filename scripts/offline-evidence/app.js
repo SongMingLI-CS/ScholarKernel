@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const token = document.querySelector('meta[name="session"]').content;
 const state = {revision: "", refs: [], verification: 0, items: [], selected: null, terms: [], within: "", tab: "text", url: "", seq: 0, topics: new Map()};
+let candidateCopy=0, listCopy=0;
 const write = (id, v) => { $(id).textContent = v; };
 const elem = (name, cl, text) => {
   const node = document.createElement(name);
@@ -53,6 +54,7 @@ async function tab(name) {
   } catch (err) {if(state.selected?.locator===loc)write("loading",err.message);}
 }
 function select(i, move=true) {
+  candidateCopy++;
   const item = state.items[i];state.selected=item;discardImage();
   document.querySelectorAll(".candidate").forEach((n,j)=>n.setAttribute("aria-pressed",String(i===j)));
   $("empty").hidden=true;$("paper").hidden=false;
@@ -96,6 +98,7 @@ async function search() {
   if($("to").value)filters.year_to=Number($("to").value);
   if(state.within)filters.work_id=state.within;
   state.items=[];state.selected=null;discardImage();
+  candidateCopy++;
   $("paper").hidden=true;$("empty").hidden=false;$("results").replaceChildren();
   write("resultTitle","候选片段");write("duration","");write("matches","");write("status","正在检索并复核原件…");
   $("go").disabled=true;
@@ -127,20 +130,24 @@ $("how").addEventListener("click",()=>$("help").showModal());
 $("copy").addEventListener("click",async()=>{
   const r=state.selected;
   if(!r)return;
+  const attempt=++candidateCopy;
+  const current=()=>attempt===candidateCopy && state.selected===r;
+  write("copied","");
   let v;
   try {
     const checked=await post("verify",referenceSet([stub(r)]));
-    if(state.selected!==r) return;
+    if(!current()) return;
     v=checked.items[0];
   } catch(e) {
-    if(state.selected===r) write("copied",e.message);
+    if(current()) write("copied",e.message);
     return;
   }
   const note=[v.title+" ("+v.year+")",v.work_id+(v.doi?" · DOI "+v.doi:""),"物理页 "+v.physical_page+" · Unicode ["+v.start_char+", "+v.end_char+")","",v.text,"","PDF SHA-256 "+v.pdf_sha256,"Page SHA-256 "+v.page_sha256,"Span SHA-256 "+v.span_sha256,"候选原文，事实支持程度待核对。"].join("\n");
   try {
     await navigator.clipboard.writeText(note);
-    write("copied","已复制");
+    if(current())write("copied","已复制");
   } catch {
+    if(!current())return;
     const box=elem("textarea","copybox");box.value=note;box.readOnly=true;box.setAttribute("aria-label","可复制的原文和出处");
     $("copied").replaceChildren(box);box.focus();box.select();
   }
@@ -180,7 +187,7 @@ function invalidateView() {
   write("compareStatus","");
   return ++state.verification;
 }
-async function showRefs(payload) {
+async function showRefs(payload,legacy=false) {
   const id=invalidateView();
   if(!payload) {
     if(!state.refs.length) {
@@ -189,17 +196,17 @@ async function showRefs(payload) {
     }
     payload=referenceSet(state.refs);
   }
-  if(payload?.revision!==state.revision) {write("compareStatus","清单版本不符，请重新检索。");return;}
+  if(!legacy && payload?.revision!==state.revision) {write("compareStatus","清单版本不符，请重新检索。");return;}
   write("compareStatus","正在核对原件…");
   try {
-    const r=await post("verify",payload);
+    const r=await post(legacy?"import-v2":"verify",payload);
     if(id!==state.verification || !$("compareDialog").open) return;
     state.refs=r.items.map(stub);
     refreshRefs();
     $("refsInput").value="";
     $("copyRefs").disabled=false;$("showMath").disabled=false;
     const count=new Set(r.items.map(m=>m.work_id)).size;
-    write("compareStatus",count+" 篇 · "+r.items.length+" 段 · "+r.raw_characters.toLocaleString("zh-CN")+" 字符，原件已核对");
+    write("compareStatus",(legacy?"v2 已重新核验 · ":"")+count+" 篇 · "+r.items.length+" 段 · "+r.raw_characters.toLocaleString("zh-CN")+" 字符，原件已核对");
     for(const [index,v] of r.items.entries()) {
       const article=elem("article","verified");
       const heading=elem("div","line");
@@ -211,6 +218,9 @@ async function showRefs(payload) {
       });
       heading.append(elem("span","index",String(index+1).padStart(2,"0")),elem("span","",v.year+" · 物理页 "+v.physical_page+" · ["+v.start_char+", "+v.end_char+")"),del);
       article.append(heading,elem("h3","",v.title),elem("p","byline",[v.work_id,v.doi].filter(Boolean).join(" · ")),elem("blockquote","",v.text));
+      const inspect=elem("button","openPassage link","核查同页连续原文");
+      inspect.addEventListener("click",()=>inspectBlock(v));
+      article.append(inspect);
       $("comparison").append(article);
     }
   } catch(e) {if(id===state.verification)write("compareStatus",e.message);}
@@ -227,24 +237,36 @@ $("compare").addEventListener("click",()=>{$("compareDialog").showModal();showRe
 $("exitCompare").addEventListener("click",()=>$("compareDialog").close());
 $("compareDialog").addEventListener("close",()=>{invalidateView();$("refsInput").value="";});
 $("clearRefs").addEventListener("click",()=>{state.refs=[];refreshRefs();showRefs();$("refsInput").value="";});
+$("refsInput").addEventListener("input",()=>{
+  invalidateView();
+  write("compareStatus",$("refsInput").value.trim()
+    ?"清单尚未核对。请核对并恢复，旧版清单请点“转入 v2 清单”。"
+    :"输入已清空。关闭并重新打开对照，可重验已保存的片段。");
+});
 $("copyRefs").addEventListener("click",async()=>{
+  const view=state.verification, attempt=++listCopy;
+  const current=()=>view===state.verification && attempt===listCopy && $("compareDialog").open;
   const data=JSON.stringify(referenceSet(state.refs));
   try{
-    await navigator.clipboard.writeText(data);write("compareStatus","已复制定位清单");
+    await navigator.clipboard.writeText(data);
+    if(current())write("compareStatus","已复制定位清单");
   } catch {
+    if(!current())return;
     $("refsInput").value=data;$("refsInput").focus();$("refsInput").select();
     write("compareStatus","已选中清单，请手动复制。");
   }
 });
-$("loadRefs").addEventListener("click",()=>{
+function restoreSet(legacy){
   try{
     const raw=JSON.parse($("refsInput").value);
     if(!raw || typeof raw!=="object" || Array.isArray(raw))throw Error();
-    showRefs(raw);
+    showRefs(raw,legacy);
   } catch {
     invalidateView();write("compareStatus","无法解析，请粘贴完整的定位清单。");
   }
-});
+}
+$("loadRefs").addEventListener("click",()=>restoreSet(false));
+$("importV2").addEventListener("click",()=>restoreSet(true));
 // Only local PDF readings are selectable. Editing any input invalidates the previous result.
 let arithmetic = 0;
 let measures = [];
@@ -352,3 +374,173 @@ $("calcCopy").addEventListener("click",async()=>{
 });
 
 start();
+
+// Manual reading is deliberately separate from the five returned candidates.
+let passage=null, passageRequest=0, passageMedia=0, passageURL="";
+function passageMessage(text,error=false){
+  write("passageStatus",text);
+  $("passageStatus").dataset.error=String(error);
+}
+function hidePassagePage(){
+  passageMedia++;
+  if(passageURL)URL.revokeObjectURL(passageURL);
+  passageURL="";
+  const image=$("passageImage");
+  image.hidden=true;image.removeAttribute("src");
+  write("passagePreview","查看 PDF 原页");
+  $("passagePreview").setAttribute("aria-expanded","false");
+}
+function discardExcerpt(){
+  passageRequest++;
+  if(passage)passage.receipt=null;
+  $("passageResult").hidden=true;
+  $("copyPassage").hidden=true;
+  $("checkPassage").disabled=false;
+  for(const id of ["exactText","exactRange","exactHash"])write(id,"");
+  passageMessage("");
+}
+function clearPassage(){
+  discardExcerpt();hidePassagePage();passage=null;
+  $("passageView").hidden=true;
+  for(const id of ["passageTitle","passageSource","passageText","blockMap"])write(id,"");
+  for(const id of ["lo","hi"])$(id).value="";
+}
+function chooseOffsets(a,b){
+  discardExcerpt();
+  $("receiptInput").value="";
+  $("lo").value=String(a);$("hi").value=String(b);
+  passageMessage("所选 ["+a+", "+b+") · "+(b-a)+" 个码点，待回源核对");
+}
+function drawContext(r,proof){
+  hidePassagePage();
+  passage={result:r,proof,receipt:r.receipt};
+  write("passageTitle",r.title);
+  write("passageSource",r.work_id+" · 第 "+r.physical_page+" 物理页 · ["+r.start_char+", "+r.end_char+")");
+  const map=$("blockMap"),quote=$("passageText");
+  map.replaceChildren();
+  for(const b of r.blocks){
+    const center=b.window_id===proof.references[0].window_id;
+    map.append(elem("span",center?"focus":"",(center?"原块 ":"")+b.window_id+" ["+b.start_char+", "+b.end_char+")"));
+  }
+  const chars=Array.from(r.text),a=r.focus[0]-r.start_char,b=r.focus[1]-r.start_char;
+  quote.replaceChildren(document.createTextNode(chars.slice(0,a).join("")),
+    elem("span","focus",chars.slice(a,b).join("")),document.createTextNode(chars.slice(b).join("")));
+  $("passageView").hidden=false;
+  for(const id of ["lo","hi"]){
+    $(id).min=String(r.start_char+(id==="hi"?1:0));
+    $(id).max=String(r.end_char-(id==="lo"?1:0));
+    $(id).value=String(r.selection?r.selection[id==="lo"?"start_char":"end_char"]:r.focus[id==="lo"?0:1]);
+  }
+  const focus=quote.querySelector(".focus");
+  quote.scrollTop+=focus.getBoundingClientRect().top-quote.getBoundingClientRect().top-50;
+}
+function showExcerpt(r){
+  const s=r.selection;
+  write("exactText",s.text);
+  write("exactRange","原页 ["+s.start_char+", "+s.end_char+") · "+(s.end_char-s.start_char)+" 码点");
+  write("exactHash",s.cover.join(" + ")+" · 区间 SHA-256 "+s.span_sha256);
+  $("passageResult").hidden=false;$("copyPassage").hidden=false;
+  passage.receipt=r.receipt;
+  passageMessage("原件与区间已核对，事实支持程度待判断。");
+}
+async function loadPassage(data,replay=false){
+  clearPassage();
+  const request=passageRequest;
+  passageMessage("正在复核同页原块…");
+  try{
+    const r=await post(replay?"replay":"passage",data);
+    if(request!==passageRequest||!$("passageDialog").open)return;
+    drawContext(r,data.proof);
+    if(replay){showExcerpt(r);$("receiptInput").value=""}
+    else passageMessage("同页 "+r.blocks.length+" 个原块 · 已去掉重复字符");
+    $("passageDialog").scrollTop=0;
+  }catch(e){if(request===passageRequest)passageMessage(e.message,true);}
+}
+function inspectBlock(v){
+  if(!v)return;
+  $("receiptInput").value="";
+  $("passageDialog").showModal();
+  loadPassage({proof:referenceSet([stub(v)]),selection:null});
+}
+$("openPassage").addEventListener("click",()=>inspectBlock(state.selected));
+$("exitPassage").addEventListener("click",()=>$("passageDialog").close());
+$("passageDialog").addEventListener("close",()=>{
+  clearPassage();$("receiptInput").value="";
+});
+$("resetBounds").addEventListener("click",()=>{if(passage)chooseOffsets(...passage.result.focus)});
+for(const id of ["lo","hi"])$(id).addEventListener("input",()=>{
+  discardExcerpt();$("receiptInput").value="";
+});
+document.addEventListener("selectionchange",()=>{
+  if(!passage||!$("passageDialog").open)return;
+  const s=document.getSelection(), node=$("passageText");
+  if(!s||s.rangeCount!==1||s.isCollapsed)return;
+  const r=s.getRangeAt(0);
+  if(!node.contains(r.startContainer)||!node.contains(r.endContainer))return;
+  // DOM text offsets count UTF-16 code units. Convert both endpoints back to page code points.
+  const prefix=document.createRange();
+  prefix.selectNodeContents(node);prefix.setEnd(r.startContainer,r.startOffset);
+  const left=prefix.toString(),chosen=r.toString(), all=passage.result.text;
+  const a=Array.from(left).length, b=a+Array.from(chosen).length;
+  if(!chosen.length||Array.from(all).slice(a,b).join("")!==chosen||node.textContent!==all){
+    discardExcerpt();passageMessage("请选择完整的原文字符。",true);return;
+  }
+  chooseOffsets(passage.result.start_char+a,passage.result.start_char+b);
+});
+$("checkPassage").addEventListener("click",async()=>{
+  if(!passage)return;
+  discardExcerpt();
+  if($("receiptInput").value.trim()){
+    passageMessage("下方有待核对的凭证。请点“原页重验”，或清空凭证后核对所选区间。",true);
+    return;
+  }
+  const request=passageRequest,proof=passage.proof;
+  const bounds=[$("lo").valueAsNumber,$("hi").valueAsNumber];
+  if(!bounds.every(Number.isSafeInteger)||bounds[0]>=bounds[1]||!$("lo").validity.valid||!$("hi").validity.valid){
+    passageMessage("起点和终点须在本页范围内，区间不能为空。",true);return;
+  }
+  $("checkPassage").disabled=true;passageMessage("正在重读原页…");
+  try{
+    const r=await post("passage",{proof,selection:bounds});
+    if(request!==passageRequest||!$("passageDialog").open)return;
+    showExcerpt(r);
+    $("passageResult").scrollIntoView({block:"nearest"});
+  }catch(e){if(request===passageRequest)passageMessage(e.message,true);}
+  finally{if(request===passageRequest)$("checkPassage").disabled=false;}
+});
+$("copyPassage").addEventListener("click",async()=>{
+  const v=passage?.receipt,n=passageRequest;
+  if(!v)return;
+  const data=JSON.stringify(v);
+  try{
+    await navigator.clipboard.writeText(data);
+    if(n===passageRequest)passageMessage("已复制区间凭证，不含原文。");
+  }catch{
+    if(n!==passageRequest)return;
+    const box=$("receiptInput");box.value=data;box.focus();box.select();
+    passageMessage("请手动复制已选中的凭证。");
+  }
+});
+$("receiptInput").addEventListener("input",()=>{
+  discardExcerpt();
+  if($("receiptInput").value.trim())passageMessage("凭证已编辑，请点击原页重验。");
+});
+$("replayPassage").addEventListener("click",()=>{
+  try{
+    const data=JSON.parse($("receiptInput").value);
+    loadPassage(data,true);
+  }catch{clearPassage();passageMessage("凭证无效，请粘贴完整 JSON。",true)}
+});
+$("passagePreview").addEventListener("click",async()=>{
+  if(!passage)return;
+  if(passageURL){hidePassagePage();return;}
+  const t=++passageMedia;
+  try{
+    const b=await post("page",{locator:passage.proof.references[0].locator});
+    if(t!==passageMedia||!$("passageDialog").open)return;
+    passageURL=URL.createObjectURL(b);$("passageImage").src=passageURL;
+    $("passageImage").hidden=false;write("passagePreview","收起 PDF 原页");
+    $("passagePreview").setAttribute("aria-expanded","true");
+  }catch(e){if(t===passageMedia)passageMessage(e.message,true);}
+});
+window.addEventListener("pagehide",clearPassage);

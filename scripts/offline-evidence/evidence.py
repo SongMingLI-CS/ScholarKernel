@@ -313,6 +313,46 @@ def read_physical(fi, p, n, count, render=False):
         d.close()
 
 
+# Only a literal same-page run can form one excerpt. Never supply missing characters.
+def join_passage(items):
+    require(1 <= len(items) <= 3, "原文核查限定一个候选和同页前后各一个原块")
+    origin = ("work_id", "pdf_sha256", "physical_page", "page_sha256")
+    require(len({m["window_id"] for m in items}) == len(items), "原块标识重复")
+    rows = sorted(items, key=lambda v: v["start_char"])
+    start = end = rows[0]["start_char"]
+    text = ""
+    for i, m in enumerate(rows):
+        a, b = m["start_char"], m["end_char"]
+        require(
+            all(m[k] == rows[0][k] for k in origin) and m["original_verified"] is True,
+            "片段来自不同原件或不同物理页",
+        )
+        require(
+            type(a) is int
+            and type(b) is int
+            and 0 <= a < b
+            and b - a == len(m["text"]) <= 1050
+            and sha(m["text"]) == m["span_sha256"],
+            "片段边界或指纹不符",
+        )
+        require(
+            a <= end < b and (not i or a > rows[i - 1]["start_char"]), "同页片段不连续或相互包含"
+        )
+        overlap = end - a
+        require(text[a - start :] == m["text"][:overlap], "重叠区字符不一致")
+        text += m["text"][overlap:]
+        end = b
+    return start, end, text
+
+
+# Only the exact old revision can be explicitly imported. No legacy rank or reading is reused.
+V2_REVISION = "3db7f0d3397a91e5591efbd2ff84cc4eb7395741d71287ae2a5c3e3d407edb26"
+
+
+def locator_for(revision, cid, work_id, pdf, page, start, end, digest):
+    return sha(canonical([revision, cid, work_id, pdf, page, start, end, digest]))
+
+
 class Archive:
     """Single-threaded source and render owner. The cache holds ranked IDs, never PDF contents."""
 
@@ -475,7 +515,7 @@ class Archive:
         require(stamp(path) == prior, "原件在读取过程中变化")
         text = validate_excerpt(page, row["text_sha256"], a, b, span)
         require(len(text) <= 1050, "超出候选预算")
-        loc = sha(canonical([self.revision, cid, wid, row["sha256"], n, a, b, span]))
+        loc = locator_for(self.revision, cid, wid, row["sha256"], n, a, b, span)
         item = dict(
             work_id=wid,
             title=row["title"],
@@ -514,12 +554,18 @@ class Archive:
         return size
 
     def verify(self, data):
+        return self._verified_set(data, self.revision)
+
+    def import_v2(self, data):
+        return self._verified_set(data, V2_REVISION)
+
+    def _verified_set(self, data, revision):
         """Replay local pointers, never trusting text, page numbers or claims supplied by clients."""
         self.check()
         require(
             type(data) is dict
             and set(data) == {"revision", "references"}
-            and data["revision"] == self.revision,
+            and data["revision"] == revision,
             "索引或版本不符，请重新检索",
         )
         refs = data["references"]
@@ -541,7 +587,18 @@ class Archive:
             seen.add(w)
             item, _ = self.recover(int(w[2:]), None)
             require(
-                item["locator"] == r["locator"] and item["window_id"] == w,
+                locator_for(
+                    revision,
+                    int(w[2:]),
+                    item["work_id"],
+                    item["pdf_sha256"],
+                    item["physical_page"],
+                    item["start_char"],
+                    item["end_char"],
+                    item["span_sha256"],
+                )
+                == r["locator"]
+                and item["window_id"] == w,
                 "定位与原文不符，请重新检索",
             )
             items.append(item)
@@ -553,6 +610,108 @@ class Archive:
             raw_characters=self._accept(items),
             items=items,
             message="已逐条核对版本和原件。请人工确认各篇论文的研究对象、条件和单位是否一致。",
+        )
+
+    def passage(self, data, *, replay=False):
+        """Manual local inspection. Reread the center and at most one physical neighbor per side."""
+        fields = {"proof", "selection"}
+        if replay:
+            fields.add("binding")
+        require(type(data) is dict and set(data) == fields, "区间核查字段无效")
+        proof = data["proof"]
+        require(
+            type(proof) is dict
+            and type(proof.get("references")) is list
+            and len(proof["references"]) == 1,
+            "一次仅核查一个中心片段",
+        )
+        pick = data["selection"]
+        if pick is not None or replay:
+            require(
+                type(pick) is list
+                and len(pick) == 2
+                and all(type(n) is int for n in pick)
+                and 0 <= pick[0] < pick[1],
+                "请选择非空的整数半开区间",
+            )
+        if replay:
+            require(
+                type(data["binding"]) is str and re.fullmatch("[0-9a-f]{64}", data["binding"]),
+                "区间凭证无效",
+            )
+        center = self.verify(proof)["items"][0]
+        a, b = center["start_char"], center["end_char"]
+        cid = int(center["window_id"][2:])
+        ordered = self.c.execute(
+            "SELECT id,start_char,end_char FROM chunks WHERE work_id=? AND page_no=? ORDER BY start_char,end_char,id",
+            (center["work_id"], center["physical_page"]),
+        ).fetchall()
+        k = next(i for i, r in enumerate(ordered) if r["id"] == cid)
+        items = []
+        for r in ordered[max(0, k - 1) : k + 2]:
+            # Stop at an uncovered character, even if the gap looks like whitespace.
+            if r["end_char"] < a or r["start_char"] > b:
+                continue
+            items.append(center if r["id"] == cid else self.recover(r["id"], None)[0])
+        start, end, text = join_passage(items)
+        blocks = [
+            {name: s[name] for name in ("window_id", "start_char", "end_char", "span_sha256")}
+            for s in items
+        ]
+        meta = {
+            name: center[name]
+            for name in ("work_id", "title", "physical_page", "page_sha256", "pdf_sha256")
+        }
+        selection = receipt = None
+        if pick is not None:
+            lo, hi = pick
+            require(
+                start <= lo < hi <= end and lo < b and hi > a,
+                "区间须在连续原文内，并与中心块有交集",
+            )
+            literal = text[lo - start : hi - start]
+            require(literal.strip(), "所选区间仅包含空白")
+            # Smallest supporting set, with the focus block preferred in overlapping text.
+            covered = next(
+                (
+                    [s["window_id"]]
+                    for s in [center, *items]
+                    if s["start_char"] <= lo and hi <= s["end_char"]
+                ),
+                None,
+            )
+            if covered is None:
+                covered = [
+                    s["window_id"]
+                    for s in items
+                    if s is center
+                    or (s["start_char"] < a and lo < a)
+                    or (s["end_char"] > b and hi > b)
+                ]
+            digest = sha(literal)
+            binding = sha(canonical(["original-passage-v1", proof, meta, blocks, pick, digest]))
+            if replay:
+                require(data["binding"] == binding, "区间凭证与版本、原页或字符范围不符")
+            receipt = dict(proof=proof, selection=[lo, hi], binding=binding)
+            selection = dict(
+                start_char=lo, end_char=hi, text=literal, span_sha256=digest, cover=covered
+            )
+        self.check()
+        return dict(
+            mode="manual_passage",
+            revision=self.revision,
+            answer=None,
+            release_answer=False,
+            semantic_support="unassessed",
+            original_verified=True,
+            **meta,
+            focus=[a, b],
+            start_char=start,
+            end_char=end,
+            text=text,
+            blocks=blocks,
+            selection=selection,
+            receipt=receipt,
         )
 
     def measure(self, data):
@@ -709,6 +868,9 @@ class API(http.server.BaseHTTPRequestHandler):
             "/api/status",
             "/api/verify",
             "/api/measure",
+            "/api/passage",
+            "/api/replay",
+            "/api/import-v2",
         ):
             return self.reply(404, {"error": "接口不存在"})
         if self.headers.get_content_type() != "application/json" or self.headers.get(
@@ -721,6 +883,12 @@ class API(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/status":
                 require(data == {}, "状态查询不需要参数")
                 return self.reply(200, self.server.archive.stats())
+            if self.path in ("/api/passage", "/api/replay"):
+                return self.reply(
+                    200, self.server.archive.passage(data, replay=self.path == "/api/replay")
+                )
+            if self.path == "/api/import-v2":
+                return self.reply(200, self.server.archive.import_v2(data))
             if self.path == "/api/measure":
                 return self.reply(200, self.server.archive.measure(data))
             if self.path == "/api/verify":
@@ -785,16 +953,25 @@ def main():
     sub.add_parser("status")
     sub.add_parser("verify", help="从标准输入读取同版本的证据标识清单并逐条回源核对")
     sub.add_parser("measure", help="从标准输入读取已核验片段标识和人工确认的算式")
+    sub.add_parser("passage", help="从标准输入读取单条定位清单和可选的同页半开区间")
+    sub.add_parser("replay", help="重读同一原页并核对连续区间凭证")
+    sub.add_parser("import-v2", help="按 v2 定位符重新核对原件并生成当前版本的记录")
     args = ap.parse_args()
     archive = Archive()
     try:
         archive.open()
         if args.cmd == "status":
             print(canonical(archive.stats()))
-        elif args.cmd in ("verify", "measure"):
+        elif args.cmd in ("verify", "measure", "passage", "replay", "import-v2"):
             payload = sys.stdin.buffer.read(16385)
             require(len(payload) <= 16384, "请缩短请求")
-            action = archive.measure if args.cmd == "measure" else archive.verify
+            action = {
+                "verify": archive.verify,
+                "measure": archive.measure,
+                "passage": archive.passage,
+                "replay": lambda data: archive.passage(data, replay=True),
+                "import-v2": archive.import_v2,
+            }[args.cmd]
             print(canonical(action(decode_json(payload))))
         elif args.cmd == "search":
             f = {

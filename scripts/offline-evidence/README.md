@@ -1,4 +1,4 @@
-# ScholarKernel 离线原文检索
+# ScholarKernel 离线原文检索 v3
 
 这个工具只显示经本机 PDF 逐段核对的**候选证据**。阅读时请区分“这句话确实在这一页”和“这句话足以证明我的判断”。例如表中两个值的单位一致，也要检查它们来自哪个实验、哪一行和哪一列。工具不会生成或发布事实回答。
 
@@ -12,6 +12,29 @@
 
 ```powershell
 & 'D:\Anaconda3\python.exe' -B -X utf8 evidence.py serve --open
+```
+
+## 在同一物理页上核查被切开的句子
+
+以本地示例试一次。检索 `lake surface temperature`，选“全部词匹配”。打开题名以 *Development of a next-generation general ocean circulation model* 开头的论文，物理第 6 页的候选块为 `c:31086`，范围为 `[2838,3884)`。
+
+1. 点“同页连续原文”。工具只取同一作品、同一 PDF 和同一物理页上紧邻的前后各一块。这个例子将 3 个块还原为 `[1892,4831)`，原块以浅绿色标出。核对方法的叙述从原块之前就开始了。
+2. 拖选连续文字，或把起点设为 `2581`、终点设为 `3094`。点“核对所选区间”。重读后应得到 513 个码点，来自 31085 与 31086 两块，区间 SHA-256 为 `871a1e5877d53452a4c7341180a5e2ff4bf1c70b5fc9295f48c46e9cd96cbef9`。选择区间要与中心块至少重叠一个字符，可以只选原块的一部分。用“查看 PDF 原页”确认表格和分栏顺序。
+3. 点“复制区间凭证”。它只含本版索引与算法的版本、中心块定位、起止坐标和校验值，不含正文。可在重启后打开任一候选的“同页连续原文”，粘贴到下方，点“原页重验”。粘贴旧凭证可能切换到另一篇论文，请看清当前文献与物理页。更改起止值或编辑凭证后，要重新核对。
+4. 区间按统一换行为 LF 后的 Unicode 码点计数。浏览器的 UTF-16 单元数、文件字节数和排版可见字数都可能不同。相邻块按原页坐标去重，未收录的缺口不会插空格、补写或越页填充。文本连续只代表抽取坐标相连，不能保证视觉阅读顺序或语义可比。
+
+这是人工核查操作。扩出的文字不属于原检索返回的五个候选，不会补入模型输入或修改历史评测。不发起检索、向量和生成调用。凭证绑定位置和内容，只用于检错，不证明是谁作了判断。
+
+### 从 v2 恢复与重放
+
+新版定位清单继续用“对照 → 恢复对照 → 核对并恢复”。如要复核 H10 逐题页或原版工具复制的 **v2 定位清单**，请粘贴后点“转入 v2 清单”。工具只接受既定的 v2 版本，逐条重读原件并核对旧指纹，成功后可另存新版定位。每份清单最多 5 个原块。点击对照片段下方的“核查同页连续原文”，输入逐题页给出的“实际可见”范围，可核对当时的原段 SHA-256。模型当时没有看到该范围之外的上下文。
+
+`v1` 清单及旧版数值复算凭证应使用各自原版工具。此功能不会把旧检索得分、算式或核验结论带入新版。
+
+在本目录运行。把本版“复制区间凭证”的 JSON 保存为 F 盘本地的 `excerpt.json`。命令会输出原文和定位，请只在本机查看。
+
+```powershell
+Get-Content -LiteralPath .\excerpt.json -Raw -Encoding UTF8 | & 'D:\Anaconda3\python.exe' -B -X utf8 evidence.py replay
 ```
 
 ## 根据两处原文复算
@@ -32,7 +55,7 @@
 Get-Content -Raw -Encoding UTF8 .\calculation.json | & 'D:\Anaconda3\python.exe' -B -X utf8 evidence.py measure
 ```
 
-同一版本可在重启后重放。v1 和 v2 的实现指纹不同，旧定位清单请保留并用原 v1 核验。复制复算凭证不会复制正文、原始数值、结果或系统路径。凭证中的确认标志只记录使用者当时的选择。复核他人凭证时仍应自行检查条件。
+同一版本可在重启后重放。数值复算凭证与实现版本绑定，请使用生成凭证时的相同版本重放。复制复算凭证不会复制正文、原始数值、结果或系统路径。凭证中的确认标志只记录使用者当时的选择。复核他人凭证时仍应自行检查条件。
 
 在 Python 中先调用 `archive.measure({"proof": refs, "calculation": None})`，其中 `refs` 是完整的定位清单。读取返回的 `measurements` 和 `readings_version`。第二次调用保持相同的 `proof`，将 `calculation` 设为含 `left`、`right`、`operation`、`conditions_checked` 和 `readings_version` 的对象。前两项只接受所选读数的 `key`，运算可取 `difference`、`absolute_difference` 或 `ratio`，确认必须显式为布尔真。服务会重读原件，拒绝自填数值、过期版本和来源不符的请求。结果中 `fraction` 为精确值，`rounded` 说明显示值是否经过舍入，`answer` 始终为空，`release_answer` 始终为假。
 
@@ -45,6 +68,10 @@ Get-Content -Raw -Encoding UTF8 .\calculation.json | & 'D:\Anaconda3\python.exe'
 - 每次返回至多 5 块、至多 5,250 个码点。物理页从 1 起，原页字符从 0 起，采用换行统一为 LF 后的 Unicode 半开区间 `[start_char,end_char)`。引用为原文，不用检索规范化文本替换。PDF 文本提取顺序可能不同于页面视觉顺序。
 - 服务只绑定 127.0.0.1。省略端口时由系统分配，亦可指定 `serve --port 8765`。禁止将服务代理到公网。会话令牌只用于同源检查，不能隔离同一电脑上已获权限的其他程序。
 - 候选排序缓存最多 128 条，原页临时定位最多 512 条。重新命中仍复查源 PDF。启动时校验索引 SHA-256，运行时监测大小、时间与文件身份，变化即停用缓存并要求重新启动。该机制不能抵御有意伪造全部元数据并同时改写代码的本机用户。对照清单绑定当前实现和索引版本。
+
+## 输入与核验状态
+
+粘贴或编辑清单后，旧核对结果和旧算式会隐藏。选择“核对并恢复”或“转入 v2 清单”才能启用复制和复算。误粘时关闭对照再打开即可重验此前保存的片段。在区间凭证框里有待验内容时，请点“原页重验”，或先清空凭证再核对手选范围。切换候选后，先前发出的系统剪贴板操作仍可能完成，当前页不会再展示它的完成提示或备用复制框。粘贴到其他位置前请核对内容。
 
 ## 命令行和本机 API
 
@@ -88,7 +115,12 @@ HTTP 客户端先从本机首页读取本次会话的 `meta[name=session]`，仅
 | /api/search | query 必填，match 为 any 或 all。expand、diverse 为布尔值。filters 支持 topic、work_id、year_from、year_to。limit 为 1 到 5 | 按相关度返回候选、原页和原文指纹 |
 | /api/page | 当前结果的 locator | 重新验证并在内存渲染的 PNG |
 | /api/verify | revision 与 references，后者每项仅含 window_id 和 locator | 成组重读原件，任一失配则拒绝整个请求，重放无排名分 |
+| /api/passage | proof 为仅含一个本版中心块的定位清单，selection 为 null 或 [起点, 终点] | 返回同页连续原文、中心范围、来源和原块边界。选定范围后另返回摘录与 receipt |
+| /api/replay | 上一步的完整 receipt，含 proof、selection、binding | 按原件重建并比较区间凭证，缺少或不匹配即拒绝 |
+| /api/import-v2 | 原 v2 定位清单 | 校验旧指纹，返回当前版重新核实的候选 |
 | /api/measure | proof 为完整定位清单，calculation 为空或指定两项标识、操作、规则版本和人工核对状态 | 可选读数或可重放的算式与定位，不接收自填数值 |
+
+命令行子命令 `passage`、`replay` 与 `import-v2` 各从标准输入读一份对应的 JSON。Python 接口分别为 `archive.passage(data)`、`archive.passage(receipt, replay=True)`、`archive.import_v2(old_refs)`。新建区间与核对已有凭证使用不同入口，不能省略凭证校验值来重放旧结果。
 
 搜索无结果只表示当前检索方式未找到。参数错误返回 400，来源或令牌错误为 403，过大请求为 413，未知接口为 404。不支持的内容类型返回 415，无法读取原件或内部校验失败会拒绝返回结果。不要将 `original_verified` 或高检索分当作语义支持。自动回答入口关闭，所有候选均为 `semantic_support=unassessed`。
 
@@ -102,6 +134,8 @@ $env:SK_TEST_FROZEN = '1'
 & $py -B -X utf8 -c "import sys; sys.modules['_wmi']=None; import increment; increment.main()" --run sample-v2 --limit 20
 & $py -B -X utf8 -c "import sys; sys.modules['_wmi']=None; import increment; increment.main()" --run sample-v2
 ```
+
+使用本机已有的 Node.js 运行 `node test_ui.mjs` 可检查延迟响应、切换和编辑时序。这个测试使用合成事件，不会访问系统剪贴板或论文。
 
 未设 `SK_TEST_FROZEN` 会跳过原件依赖测试。WMI 后备仅作用于当前 Python 进程。benchmark.py 统计 24 个工程查询的首次排序、重复查询、原文核验及预览时间，P95 取最近秩。操作系统文件缓存不会清空。结果不代表文献相关性。
 
