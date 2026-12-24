@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="session" content="@@SESSION@@">
+<title>ScholarKernel · 原文证据检索</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body>
+<header><div class="wrap mast">
+ <div class="brand"><svg width="32" height="32" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="8" fill="#143e36"/><path d="M9 10h18M9 17h11M9 24h6" stroke="#dff7ce" stroke-width="2.5"/><circle cx="24" cy="23" r="4.2" stroke="#f8c67a" stroke-width="2"/><path d="m27 26 3.5 3.5" stroke="#f8c67a" stroke-width="2"/></svg>ScholarKernel</div>
+ <div class="mastside"><span class="live" id="health">正在核验</span><span class="version">v634</span><button class="quiet" id="compare">对照 0 / 5</button><button class="quiet" id="how">使用说明</button></div>
+</div></header>
+<main class="wrap">
+<section class="query-panel">
+ <div class="introduction"><h1>原文证据检索</h1><span class="scope" id="scope">正在读取本机索引…</span></div>
+ <form id="search">
+  <div class="bar"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+   <input id="q" required type="search" maxlength="800" autocomplete="off" aria-label="检索关键词" placeholder="输入英文关键词，或尝试「湖面温度」">
+   <button class="primary" id="go" type="submit">检索</button>
+  </div>
+  <div class="filters">
+    <select id="topic" aria-label="采样主题"><option value="">全部主题</option></select>
+    <div class="years"><input id="from" type="number" inputmode="numeric" placeholder="起始年" aria-label="起始年" min="1000" max="3000"><span>—</span><input id="to" type="number" inputmode="numeric" placeholder="结束年" aria-label="结束年" min="1000" max="3000"></div>
+    <select id="match" aria-label="匹配方式"><option value="any">任一词匹配</option><option value="all">全部词匹配</option></select>
+    <label class="tick"><input type="checkbox" id="expand" checked>中英词表扩展</label>
+    <label class="tick"><input type="checkbox" id="diverse" checked>每篇一段</label>
+    <button type="button" id="reset" class="link">重置筛选</button>
+  </div>
+  <div class="examples" id="examples"><span>试一试</span><button type="button" data-q="湖面温度">湖面温度</button><button type="button" data-q="stellar spectra">恒星光谱</button><button type="button" data-q="机器翻译">机器翻译</button><button type="button" data-q="classroom learning">课堂学习</button><button type="button" id="book" hidden>取消限定本文 ×</button></div>
+ </form>
+</section>
+<section class="workspace" aria-label="候选证据">
+ <div class="listpanel">
+   <div class="listhead"><h2 id="resultTitle">候选片段</h2><span id="duration"></span></div>
+   <div id="status" role="status" aria-live="polite"></div><div id="matches"></div>
+   <div id="results" aria-label="候选列表"></div>
+ </div>
+ <article id="reader" aria-label="证据核查" tabindex="-1">
+   <div id="empty"><span class="papericon">§</span><h2>核查原文和出处</h2><p>选择左侧片段，查看原 PDF 中的文字和物理页。</p></div>
+   <div id="paper" hidden>
+     <div class="topline"><span class="badge">已核对原页</span><span id="where"></span><button type="button" class="link" id="back">返回列表 ↑</button></div>
+     <h2 id="title"></h2><div id="metadata"></div>
+     <div class="tabs"><button id="textTab" aria-pressed="true">原文片段</button><button id="pageTab" aria-pressed="false">PDF 原页</button><button id="proofTab" aria-pressed="false">定位与哈希</button></div>
+     <div id="textPane"><blockquote id="quote" lang="en"></blockquote><div class="notice" id="note"></div></div>
+     <div id="pagePane" hidden><div id="loading" role="status"></div><button id="zoom" aria-label="切换原页缩放"><img id="image" alt="本机原 PDF 物理页" hidden></button></div>
+     <div id="proofPane" hidden><dl id="details"></dl><p>物理页从 1 开始，字符区间按原页 Unicode 码点从 0 开始计数，包含起点、不含终点。遇表格和断词时请查看原页。</p></div>
+     <div class="actions"><button id="copy" class="primary">复制原文与出处</button><button class="secondary" id="save" aria-pressed="false">加入对照</button><button class="secondary" id="within">仅在本文检索</button><span id="copied" role="status"></span></div>
+   </div>
+ </article>
+</section>
+<footer><span>仅展示候选证据，未生成事实答案</span><span>本地 BM25 检索 · 最多 5 个原始块 / 5,250 字符</span></footer>
+</main>
+<dialog id="help"><form method="dialog"><button class="quiet" id="close">关闭 ×</button></form><h2>怎样核对证据</h2>
+<ol><li>优先输入论文中的英文术语。中英扩展只查本地通用词表，实际检索词会列在候选上方。</li><li>主题来自千篇试点的抽样标签。收窄年份或仅在本文搜索，可继续查找同一论文中的条件、单位和表头。</li><li>切到 PDF 原页核对原始排版。复制时保留未清洗的原文和完整定位信息。原页图像只在内存中生成。</li><li>原文命中并不能证明论断成立。请核对对象、条件和量纲。缺少必要证据时不要据此推断。</li></ol>
+<p>固定 v634 千篇试点。此工具不调用云端或生成模型。本地索引和原件变化时会停止返回受影响的证据。</p></dialog>
+<dialog id="compareDialog" aria-labelledby="compareTitle">
+<div class="dialogHead"><h2 id="compareTitle">原文对照</h2><button class="quiet" id="exitCompare">关闭 ×</button></div>
+<p>选择最多 5 段候选原文。核对研究对象、试验条件、数值和单位后，再判断能否合并使用。</p>
+<div class="actions">
+ <button class="primary" id="copyRefs" disabled>复制定位清单</button>
+ <button class="secondary" id="clearRefs">清空对照</button>
+ <span id="compareStatus" role="status"></span>
+</div>
+<div id="comparison" aria-live="polite"></div>
+<div class="restore">
+<label for="refsInput">恢复对照</label>
+<p>清单只含本机版本和片段标识，不含论文原文。关闭页面后可粘贴同版本的清单复查。</p>
+<div class="restoreRow"><textarea id="refsInput" rows="2" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="在此粘贴定位清单"></textarea><button id="loadRefs" class="secondary">核对并恢复</button></div>
+</div>
+</dialog>
+</body></html>
