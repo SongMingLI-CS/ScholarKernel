@@ -126,3 +126,29 @@ dialog p{color:var(--muted);font-size:14px}
 @media(max-width:760px){#comparison{grid-template-columns:1fr}#compareDialog{padding:18px}.verified{padding:14px}.verified h3{font-size:18px}}
 @media(max-width:540px){.mastside{gap:8px}.mastside .live{display:none}.brand{font-size:19px;gap:5px}.brand svg{width:24px}#compare{font-size:12px}#compareDialog{width:94vw}.dialogHead h2{font-size:19px}}
 @media(max-width:360px){.mastside{gap:3px}.brand{font-size:17px}.brand svg{display:none}}
+
+.mathrow,.controlRow,.accept{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.mathrow{margin-top:14px;font-size:13px;color:var(--muted)}
+.mathrow .secondary{font-size:14px}
+#mathBox{padding:15px 18px;background:#f3f7f4;border:1px solid #d7e4da;border-radius:12px;margin-top:12px}
+#calcStatus,#calcMessage{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.readGrid{display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:14px}
+.readGrid label{display:block;font-size:13px;font-weight:650;color:var(--pine);margin-bottom:6px}
+.readGrid select{width:100%;max-width:100%;text-overflow:ellipsis}
+.reading{margin-top:8px;overflow-wrap:anywhere;font:16px/1.5 Georgia,serif}
+.reading small{display:block;font:12px/1.55 Consolas,monospace;color:var(--muted);margin:6px 0}
+.controlRow{margin-top:15px;gap:12px}.controlRow .primary{margin-left:auto}.controlRow select{min-width:12em}
+.accept{font-size:13px;gap:6px;flex-wrap:nowrap}
+#calcAnswer:not(:empty){padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:8px;margin-top:12px;font-size:14px;overflow-wrap:anywhere}
+#calcAnswer strong{display:block;font:600 23px/1.45 Georgia,"Microsoft YaHei",serif;color:var(--pine)}
+#mathBox .actions{margin-top:5px}
+@media(max-width:760px){.readGrid{grid-template-columns:minmax(0,1fr)}#mathBox{padding:12px}.controlRow select,.controlRow .primary{width:100%}.mathrow{gap:5px}}
+
+.reading mark{padding:0 2px;border-radius:3px;color:#183f32;background:#ffdd92;font-weight:700}
+#comparison>.verified:only-child{grid-column:1/-1}
+#compareDialog .dialogHead{position:sticky;top:-25px;z-index:2;background:white;padding:8px 0;border-bottom:1px solid var(--line)}
+@media(max-width:760px){
+ #compareDialog .dialogHead{top:-18px}
+ #calcAnswer strong{font-size:clamp(15px,4.5vw,20px)}
+ .reading{font-size:15px}
+}

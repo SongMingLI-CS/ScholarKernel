@@ -14,6 +14,29 @@
 & 'D:\Anaconda3\python.exe' -B -X utf8 evidence.py serve --open
 ```
 
+## 根据两处原文复算
+
+1. 选择全部词匹配，检索 `sampling rate Hz`，打开 ALMTokenizer 论文的第 14 个物理页。先对照原页的 V2 和 V3 两段，再把同一片段加入对照。
+2. 在“原文对照”中选“核对数值与算式”。选择 V2 的 25 Hz 和 V3 的 12.5 Hz。高亮读数对应原页的 `[1035,1040)` 与 `[1224,1231)`。核对两处均为帧率，并确认自己要比较的条件，再勾选确认。差为 12.5 Hz，比为 2 倍。变更任一读数或运算都要重新确认。
+3. 可以选择不同论文中的读数。只有单位字面相同的两个不同位置才能参与运算。不能用同一个位置重复计数。若原页中的指标、基线、实验条件或统计周期不可比，应停止复算。
+
+程序依据原页 Unicode 字符串提取非负、明示单位的十进制数。单位限于 `GHz MHz kHz Hz km cm mm ms min kg g m s h %`，不自动换算。会跳过可识别的相邻表格列、置信区间、范围、复合单位和近似表达。复杂排版和断行可能导致漏选或误选。两个读数单位相同只表明字面满足计算要求，程序没有自动判定科学可比性的能力。请以 PDF 版面为准。
+
+程序按有理数计算差、绝对差和比。百分数相减得到百分点，比值的分母不能为零。显示值最多保留小数点后 12 位，采用半偶舍入。若有舍入，界面显示约等号和精确分数。界面和接口不生成事实回答。
+
+### 重放一次计算
+
+用“复制复算凭证”取得 JSON，保存在本机 F 盘的 `calculation.json` 中。它只包括定位清单、读数标识、版本、运算和确认标志。下列命令会重新核对 PDF 与读数。返回值含局部原文，请留在本机。
+
+```powershell
+Get-Content -Raw -Encoding UTF8 .\calculation.json | & 'D:\Anaconda3\python.exe' -B -X utf8 evidence.py measure
+```
+
+同一版本可在重启后重放。v1 和 v2 的实现指纹不同，旧定位清单请保留并用原 v1 核验。复制复算凭证不会复制正文、原始数值、结果或系统路径。凭证中的确认标志只记录使用者当时的选择。复核他人凭证时仍应自行检查条件。
+
+在 Python 中先调用 `archive.measure({"proof": refs, "calculation": None})`，其中 `refs` 是完整的定位清单。读取返回的 `measurements` 和 `readings_version`。第二次调用保持相同的 `proof`，将 `calculation` 设为含 `left`、`right`、`operation`、`conditions_checked` 和 `readings_version` 的对象。前两项只接受所选读数的 `key`，运算可取 `difference`、`absolute_difference` 或 `ratio`，确认必须显式为布尔真。服务会重读原件，拒绝自填数值、过期版本和来源不符的请求。结果中 `fraction` 为精确值，`rounded` 说明显示值是否经过舍入，`answer` 始终为空，`release_answer` 始终为假。
+
+
 ## 运行范围和配置
 
 - Windows 本机现有 Python 3.13，依赖 SQLite FTS5、固定 PDFium 5.15.2、Pillow 和冻结 H6 解析环境。以 `evidence.py status` 的实际检查为准。启动脚本默认使用 `D:\Anaconda3\python.exe`。若已安装相同环境，可在当前会话设置 `SK_EVIDENCE_PYTHON` 指向解释器。
@@ -65,6 +88,7 @@ HTTP 客户端先从本机首页读取本次会话的 `meta[name=session]`，仅
 | /api/search | query 必填，match 为 any 或 all。expand、diverse 为布尔值。filters 支持 topic、work_id、year_from、year_to。limit 为 1 到 5 | 按相关度返回候选、原页和原文指纹 |
 | /api/page | 当前结果的 locator | 重新验证并在内存渲染的 PNG |
 | /api/verify | revision 与 references，后者每项仅含 window_id 和 locator | 成组重读原件，任一失配则拒绝整个请求，重放无排名分 |
+| /api/measure | proof 为完整定位清单，calculation 为空或指定两项标识、操作、规则版本和人工核对状态 | 可选读数或可重放的算式与定位，不接收自填数值 |
 
 搜索无结果只表示当前检索方式未找到。参数错误返回 400，来源或令牌错误为 403，过大请求为 413，未知接口为 404。不支持的内容类型返回 415，无法读取原件或内部校验失败会拒绝返回结果。不要将 `original_verified` 或高检索分当作语义支持。自动回答入口关闭，所有候选均为 `semantic_support=unassessed`。
 

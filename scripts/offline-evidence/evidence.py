@@ -555,6 +555,31 @@ class Archive:
             message="已逐条核对版本和原件。请人工确认各篇论文的研究对象、条件和单位是否一致。",
         )
 
+    def measure(self, data):
+        """Resolve both operands from reverified original text. Never accept quote or value fields."""
+        import readings
+
+        require(type(data) is dict and set(data) == {"proof", "calculation"}, "缺少定位清单或算式")
+        verified = self.verify(data["proof"])
+        try:
+            if data["calculation"] is None:
+                result = dict(
+                    mode="manual_arithmetic",
+                    answer=None,
+                    release_answer=False,
+                    semantic_support="unassessed",
+                    readings_version=readings.version(),
+                    measurements=[
+                        reading for item in verified["items"] for reading in readings.extract(item)
+                    ],
+                )
+            else:
+                result = readings.calculate(verified["items"], data["calculation"])
+        except readings.MeasurementError as e:
+            raise Reject(str(e)) from e
+        self.check()
+        return result
+
     def search(self, data):
         start = time.perf_counter()
         self.check()
@@ -678,7 +703,13 @@ class API(http.server.BaseHTTPRequestHandler):
             return self.reply(413, {"error": "请缩短请求"})
         if not self.check_origin(True):
             return self.reply(403, {"error": "请从当前本机服务重新打开页面"})
-        if self.path not in ("/api/search", "/api/page", "/api/status", "/api/verify"):
+        if self.path not in (
+            "/api/search",
+            "/api/page",
+            "/api/status",
+            "/api/verify",
+            "/api/measure",
+        ):
             return self.reply(404, {"error": "接口不存在"})
         if self.headers.get_content_type() != "application/json" or self.headers.get(
             "Transfer-Encoding"
@@ -690,6 +721,8 @@ class API(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/status":
                 require(data == {}, "状态查询不需要参数")
                 return self.reply(200, self.server.archive.stats())
+            if self.path == "/api/measure":
+                return self.reply(200, self.server.archive.measure(data))
             if self.path == "/api/verify":
                 return self.reply(200, self.server.archive.verify(data))
             if self.path == "/api/page":
@@ -751,16 +784,18 @@ def main():
     q.add_argument("--limit", default=5, type=int)
     sub.add_parser("status")
     sub.add_parser("verify", help="从标准输入读取同版本的证据标识清单并逐条回源核对")
+    sub.add_parser("measure", help="从标准输入读取已核验片段标识和人工确认的算式")
     args = ap.parse_args()
     archive = Archive()
     try:
         archive.open()
         if args.cmd == "status":
             print(canonical(archive.stats()))
-        elif args.cmd == "verify":
+        elif args.cmd in ("verify", "measure"):
             payload = sys.stdin.buffer.read(16385)
             require(len(payload) <= 16384, "请缩短请求")
-            print(canonical(archive.verify(decode_json(payload))))
+            action = archive.measure if args.cmd == "measure" else archive.verify
+            print(canonical(action(decode_json(payload))))
         elif args.cmd == "search":
             f = {
                 k: getattr(args, k)

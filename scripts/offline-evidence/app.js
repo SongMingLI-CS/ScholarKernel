@@ -174,6 +174,7 @@ function refreshRefs() {
   $("save").setAttribute("aria-pressed",String(active));
 }
 function invalidateView() {
+  clearMath();
   $("comparison").replaceChildren();
   $("copyRefs").disabled=true;
   write("compareStatus","");
@@ -196,7 +197,7 @@ async function showRefs(payload) {
     state.refs=r.items.map(stub);
     refreshRefs();
     $("refsInput").value="";
-    $("copyRefs").disabled=false;
+    $("copyRefs").disabled=false;$("showMath").disabled=false;
     const count=new Set(r.items.map(m=>m.work_id)).size;
     write("compareStatus",count+" 篇 · "+r.items.length+" 段 · "+r.raw_characters.toLocaleString("zh-CN")+" 字符，原件已核对");
     for(const [index,v] of r.items.entries()) {
@@ -244,4 +245,110 @@ $("loadRefs").addEventListener("click",()=>{
     invalidateView();write("compareStatus","无法解析，请粘贴完整的定位清单。");
   }
 });
+// Only local PDF readings are selectable. Editing any input invalidates the previous result.
+let arithmetic = 0;
+let measures = [];
+let calculationProof = null;
+let rules = "";
+function clearMath(){
+  arithmetic++;measures=[];rules="";calculationProof=null;
+  $("mathBox").hidden=true;$("mathForm").hidden=true;
+  $("showMath").disabled=true;$("showMath").setAttribute("aria-expanded","false");
+  $("calcCheck").checked=false;$("calcCopy").hidden=true;$("calcGo").disabled=true;
+  for (const id of ["calcStatus","excerptA","excerptB","calcAnswer","calcMessage","readA","readB"]) $(id).replaceChildren();
+}
+function operand(s){return measures.find(v=>v.key===$("read"+s).value);}
+function resetExpression(){
+  arithmetic++;calculationProof=null;
+  $("calcCheck").checked=false;$("calcCopy").hidden=true;
+  $("calcAnswer").replaceChildren();write("calcMessage","");
+  for(const name of ["A","B"]){
+    const v=operand(name), node=$("excerpt"+name);
+    node.replaceChildren();
+    if(!v)continue;
+    const note="物理页 "+v.physical_page+" · ["+v.start_char+", "+v.end_char+")";
+    const chars=Array.from(v.context), begin=v.context_offset;
+    const end=begin+Array.from(v.literal).length;
+    node.append(elem("small","",note+" · "+v.work_id),
+      document.createTextNode(chars.slice(0,begin).join("")),
+      elem("mark","",chars.slice(begin,end).join("")),
+      document.createTextNode(chars.slice(end).join("")));
+  }
+  const a=operand("A"),b=operand("B");
+  let message="";
+  if(a && b) {
+    if(a.pdf_sha256===b.pdf_sha256 && a.physical_page===b.physical_page && a.start_char===b.start_char && a.end_char===b.end_char)message="请选择两个不同位置的读数。";
+    else if(a.unit!==b.unit)message="单位不一致，不能复算。";
+    else if($("operation").value==="ratio" && Number(b.value)===0)message="除数不能为零。";
+  }
+  $("calcCheck").disabled=!(a && b) || !!message;
+  $("calcGo").disabled=true;
+  write("calcMessage",message);
+}
+async function openMath(){
+  if(!$("mathBox").hidden){clearMath();$("showMath").disabled=false;return;}
+  clearMath();
+  $("showMath").disabled=false;$("showMath").setAttribute("aria-expanded","true");
+  $("mathBox").hidden=false;write("calcStatus","正在核对原件上的读数…");
+  const check=arithmetic;
+  try{
+    const r=await post("measure",{proof:referenceSet(state.refs),calculation:null});
+    if(check!==arithmetic || !$("compareDialog").open)return;
+    measures=r.measurements;rules=r.readings_version;
+    if(measures.length<2){write("calcStatus","所选片段没有两个可识别的带单位读数。可尝试检索 sampling rate Hz，再将含读数的片段加入对照。");return;}
+    write("calcStatus","找到 "+measures.length+" 处读数。请查看原页，排除范围、近似值、表格错列及条件不同的读数。");
+    for(const name of ["A","B"]){
+      const box=$("read"+name), first=elem("option","","选择原文数值");first.value="";box.append(first);
+      for(const m of measures){
+        const n=state.refs.findIndex(x=>x.locator===m.locator)+1;
+        const op=elem("option","",m.literal+"　· 片段 "+n+"　· p."+m.physical_page+"　· "+m.start_char);
+        op.value=m.key;box.append(op);
+      }
+    }
+    $("operation").value="difference";$("mathForm").hidden=false;resetExpression();
+    if(matchMedia("(max-width:760px)").matches)$("mathBox").scrollIntoView({block:"center"});
+  }catch(e){if(check===arithmetic)write("calcStatus",e.message);}
+}
+function invalidateConfirmation(){
+  arithmetic++;calculationProof=null;$("calcCopy").hidden=true;$("calcAnswer").replaceChildren();
+  $("calcGo").disabled=$("calcCheck").disabled || !$("calcCheck").checked;
+  write("calcMessage","");
+}
+$("showMath").addEventListener("click",openMath);
+for(const id of ["readA","readB","operation"])$(id).addEventListener("change",resetExpression);
+$("calcCheck").addEventListener("change",invalidateConfirmation);
+$("calcGo").addEventListener("click",async()=>{
+  if($("calcCheck").disabled || !$("calcCheck").checked || !operand("A") || !operand("B"))return;
+  const operation=$("operation").value, id=++arithmetic;
+  const payload={proof:referenceSet(state.refs),calculation:{left:operand("A").key,right:operand("B").key,operation,conditions_checked:true,readings_version:rules}};
+  $("calcGo").disabled=true;$("calcCopy").hidden=true;$("calcAnswer").replaceChildren();
+  write("calcMessage","正在重新读取原页…");calculationProof=null;
+  try{
+    const r=await post("measure",payload);
+    if(id!==arithmetic || !$("compareDialog").open)return;
+    const op=operation==="ratio"?" ÷ ":" − ";
+    const raw=r.left.literal+op+r.right.literal;
+    const formula=operation==="absolute_difference"?"|"+raw+"|":raw;
+    const text=formula+(r.rounded?" ≈ ":" = ")+r.result+" "+r.result_unit;
+    const info=(r.rounded?"精确分数 "+r.fraction+"。":"")+r.message;
+    $("calcAnswer").append(elem("strong","",text),document.createTextNode(info));
+    calculationProof=JSON.stringify(payload);$("calcCopy").hidden=false;
+    write("calcMessage","已复核两处原文。凭证包含定位与运算指令，不含论文正文。");
+  }catch(e){if(id===arithmetic)write("calcMessage",e.message);}
+  finally{if(id===arithmetic)$("calcGo").disabled=false;}
+});
+$("calcCopy").addEventListener("click",async()=>{
+  const id=arithmetic, data=calculationProof;
+  if(!data)return;
+  try{
+    await navigator.clipboard.writeText(data);
+    if(id===arithmetic)write("calcMessage","已复制复算凭证，可用 measure 命令重新核对。");
+  }catch{
+    if(id===arithmetic){
+      const box=elem("textarea","copybox");box.readOnly=true;box.value=data;
+      box.setAttribute("aria-label","可复制的复算凭证");$("calcMessage").replaceChildren(box);box.focus();box.select();
+    }
+  }
+});
+
 start();
