@@ -97,6 +97,17 @@
   <div id="blockMap"></div>
   <div class="guide"><span>浅绿底为原候选，灰底为同页上下文。</span>拖选文字或填写区间，起点包含，终点不含。</div>
   <blockquote id="passageText" tabindex="0" aria-label="可选择的连续原文"></blockquote>
+  <details id="phraseLookup">
+   <summary>按引文定位原话</summary>
+   <label class="guide" for="phrase">只在上方原文中查找 2 至 240 个码点。输入留在当前页面。只核对位置，不能判断是否支持论断。</label>
+   <div class="restoreRow">
+    <textarea id="phrase" rows="2" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴一句引文，保留标点与单位" aria-describedby="phraseMessage"></textarea>
+    <button type="button" id="findPhrase" class="secondary">定位这句话</button>
+    <button type="button" id="clearPhrase" class="quiet">清空</button>
+   </div>
+   <p id="phraseMessage" role="status" aria-live="polite"></p>
+   <blockquote id="phraseOriginal" hidden></blockquote>
+  </details>
   <div class="limits">
    <label for="lo">起点<input type="number" step="1" min="0" id="lo" inputmode="numeric"></label>
    <label for="hi">终点<input type="number" step="1" min="1" id="hi" inputmode="numeric"></label>

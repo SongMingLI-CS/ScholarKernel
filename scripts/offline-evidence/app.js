@@ -399,13 +399,109 @@ function discardExcerpt(){
   for(const id of ["exactText","exactRange","exactHash"])write(id,"");
   passageMessage("");
 }
+// Look only inside the verified span already displayed. The draft never goes to the API.
+function locatePhrase(text,phrase){
+  if(typeof text!=="string"||typeof phrase!=="string"||phrase.length>480||
+     /[\uD800-\uDFFF]/u.test(phrase)||/^[\p{White_Space}\u001c-\u001f]|[\p{White_Space}\u001c-\u001f]$/u.test(phrase)){
+    return {kind:"invalid"};
+  }
+  const word=Array.from(phrase);
+  if(word.length<2||word.length>240)return {kind:"invalid"};
+  const direct=text.indexOf(phrase);
+  if(direct!==-1){
+    if(text.indexOf(phrase,direct+1)!==-1)return {kind:"ambiguous"};
+    const lo=Array.from(text.slice(0,direct)).length;
+    return {kind:"exact",lo,hi:lo+word.length};
+  }
+  if(/[\r\n\t]|  /u.test(phrase))return {kind:"absent"};
+  // Map every code point back to the original page. No joining or semantic edits.
+  const chars=Array.from(text),flat=[],starts=[];
+  let previousSpace=false;
+  for(let i=0;i<chars.length;i++){
+    const blank=" \t\r\n".includes(chars[i]);
+    if(!blank||!previousSpace){
+      starts.push(i);flat.push(blank?" ":chars[i]);
+    }
+    previousSpace=blank;
+  }
+  const reduced=flat.join(""),first=reduced.indexOf(phrase);
+  if(first===-1)return {kind:"absent"};
+  if(reduced.indexOf(phrase,first+1)!==-1)return {kind:"ambiguous"};
+  const begin=Array.from(reduced.slice(0,first)).length;
+  const lo=starts[begin],hi=starts[begin+word.length-1]+1;
+  const original=chars.slice(lo,hi).join("");
+  if(original.replace(/[ \t\r\n]+/gu," ")!==phrase)return {kind:"absent"};
+  if(/\n[ \t]*\n/u.test(original.replace(/\r\n?/gu,"\n")))return {kind:"paragraph"};
+  if(hi-lo>240)return {kind:"long"};
+  return {kind:"layout",lo,hi};
+}
+let phrasePick=null;
+function clearPhrase(){
+  phrasePick=null;
+  $("phrase").value="";
+  write("phraseMessage","");write("phraseOriginal","");
+  $("phraseOriginal").hidden=true;
+  $("phraseMessage").dataset.kind="";
+}
+function invalidatePhrase(){
+  phrasePick=null;discardExcerpt();
+  for(const k of ["lo","hi"])$(k).value="";
+  write("phraseOriginal","");$("phraseOriginal").hidden=true;
+  write("phraseMessage",$("phrase").value?"点击“定位这句话”，再对照原文。":"");
+  $("phraseMessage").dataset.kind="";
+}
+$("phrase").addEventListener("input",invalidatePhrase);
+$("clearPhrase").addEventListener("click",()=>{
+  clearPhrase();
+  if(passage){
+    discardExcerpt();
+    const [lo,hi]=passage.result.focus;
+    $("lo").value=String(lo);$("hi").value=String(hi);
+    passageMessage($("receiptInput").value.trim()?"请先重验或清空下方凭证。":"已回到原块范围。");
+  }
+});
+$("findPhrase").addEventListener("click",()=>{
+  if(!passage||!$("passageDialog").open)return;
+  invalidatePhrase();
+  const msg=$("phraseMessage");
+  function fail(s){msg.textContent=s;msg.dataset.kind="error";}
+  if($("receiptInput").value.trim())return fail("下方还有凭证。请先重验或清空凭证。");
+  const r=passage.result,draft=$("phrase").value;
+  if($("passageText").textContent!==r.text)return fail("显示内容已变化。请重新打开原文。");
+  const found=locatePhrase(r.text,draft);
+  const err={
+    invalid:"请输入 2 至 240 个码点，首尾不能有空白。",
+    ambiguous:"有多处匹配，请补充前后文或直接拖选原文。",
+    absent:"这段上下文中没有唯一对应的原话。请核对字词、符号、单位和断行。",
+    paragraph:"空白涉及段落边界。请分别核查两段原文。",
+    long:"还原后的原文超过 240 个码点。请缩短短语。"
+  };
+  if(Object.hasOwn(err,found.kind))return fail(err[found.kind]);
+  const lo=found.lo+r.start_char,hi=found.hi+r.start_char;
+  const original=Array.from(r.text).slice(found.lo,found.hi).join("");
+  if(!Number.isSafeInteger(lo)||!Number.isSafeInteger(hi)||lo<r.start_char||hi>r.end_char||lo>=hi)
+    return fail("位置无法核对，请重新打开原件。");
+  if(hi<=r.focus[0]||lo>=r.focus[1]){
+    const adjacent=r.blocks.find(b=>b.start_char<=lo&&b.end_char>=hi);
+    return fail("引文只出现在相邻块"+(adjacent?" "+adjacent.window_id:"")+"，未覆盖当前原块。请先定位到该块，或补充与原块相连的原文。");
+  }
+  phrasePick={draft,original,lo,hi,kind:found.kind};
+  $("lo").value=String(lo);$("hi").value=String(hi);
+  msg.dataset.kind=found.kind;
+  const label=found.kind==="exact"?"本段内逐字唯一匹配":"仅空白或断行相异，不能作为逐字引用";
+  msg.textContent=label+"。原页 ["+lo+", "+hi+")，下方显示原文，请对照后核对所选区间。";
+  write("phraseOriginal",original);$("phraseOriginal").hidden=false;
+});
+
 function clearPassage(){
+  clearPhrase();$("phraseLookup").open=false;
   discardExcerpt();hidePassagePage();passage=null;
   $("passageView").hidden=true;
   for(const id of ["passageTitle","passageSource","passageText","blockMap"])write(id,"");
   for(const id of ["lo","hi"])$(id).value="";
 }
 function chooseOffsets(a,b){
+  clearPhrase();
   discardExcerpt();
   $("receiptInput").value="";
   $("lo").value=String(a);$("hi").value=String(b);
@@ -434,6 +530,45 @@ function drawContext(r,proof){
   const focus=quote.querySelector(".focus");
   quote.scrollTop+=focus.getBoundingClientRect().top-quote.getBoundingClientRect().top-50;
 }
+// Fail closed if the response describes a different page, selection, or proof.
+// The server remains responsible for PDF hashing and replay of the receipt binding.
+function equalRecord(a,b){
+  if(Object.is(a,b))return true;
+  if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equalRecord(a[k],b[k]));
+}
+function samePassage(r,proof,bounds,previous=null){
+  const hex=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+  const id=proof?.references?.[0]?.window_id;
+  if(!id||proof.references.length!==1||proof.revision!==state.revision||r?.revision!==state.revision||
+     r.mode!=="manual_passage"||r.original_verified!==true||r.release_answer!==false||
+     r.semantic_support!=="unassessed"||r.answer!==null||typeof r.work_id!=="string"||!r.work_id||
+     !Number.isSafeInteger(r.physical_page)||r.physical_page<1||!hex(r.pdf_sha256)||!hex(r.page_sha256)||
+     !Number.isSafeInteger(r.start_char)||!Number.isSafeInteger(r.end_char)||r.start_char<0||
+     typeof r.text!=="string"||Array.from(r.text).length!==r.end_char-r.start_char||
+     !Array.isArray(r.blocks)||r.blocks.length<1||r.blocks.length>3||!Array.isArray(r.focus))return false;
+  if(previous&&!["revision","work_id","title","pdf_sha256","page_sha256","physical_page","start_char","end_char","focus","blocks","text"]
+     .every(k=>equalRecord(r[k],previous[k])))return false;
+  const center=r.blocks.find(b=>b.window_id===id);
+  if(!center||!equalRecord(r.focus,[center.start_char,center.end_char])||
+     r.blocks[0].start_char!==r.start_char||r.blocks.at(-1).end_char!==r.end_char||
+     new Set(r.blocks.map(b=>b.window_id)).size!==r.blocks.length||
+     !r.blocks.every((b,i)=>Number.isSafeInteger(b.start_char)&&Number.isSafeInteger(b.end_char)&&
+       b.start_char<b.end_char&&b.end_char-b.start_char<=1050&&hex(b.span_sha256)&&
+       (i===0||(b.start_char>r.blocks[i-1].start_char&&b.start_char<=r.blocks[i-1].end_char&&b.end_char>r.blocks[i-1].end_char))))return false;
+  if(bounds===null)return r.selection===null&&r.receipt===null;
+  if(!Array.isArray(bounds)||bounds.length!==2||!bounds.every(Number.isSafeInteger))return false;
+  const [a,b]=bounds,s=r.selection,receipt=r.receipt;
+  if(!s||a>=b||a<r.start_char||b>r.end_char||a>=center.end_char||b<=center.start_char||
+     s.start_char!==a||s.end_char!==b||!hex(s.span_sha256)||
+     s.text!==Array.from(r.text).slice(a-r.start_char,b-r.start_char).join("")||
+     !hex(receipt?.binding)||!equalRecord(receipt,{proof,selection:bounds,binding:receipt.binding}))return false;
+  const single=[center,...r.blocks].find(t=>t.start_char<=a&&t.end_char>=b);
+  const expected=single?[single.window_id]:r.blocks.filter(t=>t===center||
+    (t.start_char<center.start_char&&a<center.start_char)||(t.end_char>center.end_char&&b>center.end_char)).map(t=>t.window_id);
+  return equalRecord(s.cover,expected);
+}
 function showExcerpt(r){
   const s=r.selection;
   write("exactText",s.text);
@@ -450,6 +585,9 @@ async function loadPassage(data,replay=false){
   try{
     const r=await post(replay?"replay":"passage",data);
     if(request!==passageRequest||!$("passageDialog").open)return;
+    if(!samePassage(r,data.proof,data.selection)||(replay&&!equalRecord(r.receipt,data))){
+      passageMessage("原件、原块或凭证不符，未载入。请重新核对来源。",true);return;
+    }
     drawContext(r,data.proof);
     if(replay){showExcerpt(r);$("receiptInput").value=""}
     else passageMessage("同页 "+r.blocks.length+" 个原块 · 已去掉重复字符");
@@ -469,6 +607,7 @@ $("passageDialog").addEventListener("close",()=>{
 });
 $("resetBounds").addEventListener("click",()=>{if(passage)chooseOffsets(...passage.result.focus)});
 for(const id of ["lo","hi"])$(id).addEventListener("input",()=>{
+  clearPhrase();
   discardExcerpt();$("receiptInput").value="";
 });
 document.addEventListener("selectionchange",()=>{
@@ -483,7 +622,7 @@ document.addEventListener("selectionchange",()=>{
   const left=prefix.toString(),chosen=r.toString(), all=passage.result.text;
   const a=Array.from(left).length, b=a+Array.from(chosen).length;
   if(!chosen.length||Array.from(all).slice(a,b).join("")!==chosen||node.textContent!==all){
-    discardExcerpt();passageMessage("请选择完整的原文字符。",true);return;
+    clearPhrase();invalidatePhrase();passageMessage("请选择完整的原文字符。",true);return;
   }
   chooseOffsets(passage.result.start_char+a,passage.result.start_char+b);
 });
@@ -496,6 +635,13 @@ $("checkPassage").addEventListener("click",async()=>{
   }
   const request=passageRequest,proof=passage.proof;
   const bounds=[$("lo").valueAsNumber,$("hi").valueAsNumber];
+  const lookup=phrasePick;
+  if($("phrase").value||lookup){
+    if(!lookup||lookup.draft!==$("phrase").value||lookup.lo!==bounds[0]||lookup.hi!==bounds[1]||
+       $("phraseOriginal").textContent!==lookup.original||$("passageText").textContent!==passage.result.text){
+      invalidatePhrase();passageMessage("引文或位置已变化，请重新定位。",true);return;
+    }
+  }
   if(!bounds.every(Number.isSafeInteger)||bounds[0]>=bounds[1]||!$("lo").validity.valid||!$("hi").validity.valid){
     passageMessage("起点和终点须在本页范围内，区间不能为空。",true);return;
   }
@@ -503,7 +649,19 @@ $("checkPassage").addEventListener("click",async()=>{
   try{
     const r=await post("passage",{proof,selection:bounds});
     if(request!==passageRequest||!$("passageDialog").open)return;
+    if(!samePassage(r,proof,bounds,passage.result)){
+      invalidatePhrase();passageMessage("来源、页码或凭证与原文不符。未保留本次结果。",true);return;
+    }
+    if(lookup){
+      if(lookup!==phrasePick||lookup.draft!==$("phrase").value||lookup.original!==r.selection?.text||
+         lookup.lo!==r.selection?.start_char||lookup.hi!==r.selection?.end_char||
+         lookup.lo!==$("lo").valueAsNumber||lookup.hi!==$("hi").valueAsNumber||
+         $("phraseOriginal").textContent!==lookup.original||$("passageText").textContent!==passage.result.text){
+        invalidatePhrase();passageMessage("位置变化，未保留原文凭证。",true);return;
+      }
+    }
     showExcerpt(r);
+    if(lookup?.kind==="layout")passageMessage("已核对原页区间。粘贴文字与原文的空白不同，引用时请以原文为准。");
     $("passageResult").scrollIntoView({block:"nearest"});
   }catch(e){if(request===passageRequest)passageMessage(e.message,true);}
   finally{if(request===passageRequest)$("checkPassage").disabled=false;}
@@ -522,7 +680,8 @@ $("copyPassage").addEventListener("click",async()=>{
   }
 });
 $("receiptInput").addEventListener("input",()=>{
-  discardExcerpt();
+  clearPhrase();
+  invalidatePhrase();
   if($("receiptInput").value.trim())passageMessage("凭证已编辑，请点击原页重验。");
 });
 $("replayPassage").addEventListener("click",()=>{

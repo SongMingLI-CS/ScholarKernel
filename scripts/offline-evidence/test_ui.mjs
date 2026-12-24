@@ -23,7 +23,8 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const a={title:'ONE',work_id:'work1',year:2019,physical_page:2,physical_pages:10,window_id:'c:1',locator:'a'.repeat(64),start_char:1,end_char:8,text:'FIRST-A',span_sha256:'1'.repeat(64),score:1};
 const b={...a,title:'TWO',work_id:'work2',window_id:'c:2',locator:'b'.repeat(64),text:'OTHER-B'};
 const proof=(s,rev='current')=>({revision:rev,references:[{window_id:s.window_id,locator:s.locator}]});
-const passage=(s,picked)=>({...s,focus:[1,8],blocks:[s],selection:picked?{start_char:1,end_char:8,text:s.text,cover:[s.window_id],span_sha256:s.span_sha256}:null,receipt:picked?{proof:proof(s),binding:'0'.repeat(64),selection:[1,8]}:null});
+const passage=(s,picked)=>({...s,revision:'current',pdf_sha256:'a'.repeat(64),page_sha256:'b'.repeat(64),
+ mode:'manual_passage',semantic_support:'unassessed',original_verified:true,release_answer:false,answer:null,focus:[1,8],blocks:[s],selection:picked?{start_char:1,end_char:8,text:s.text,cover:[s.window_id],span_sha256:s.span_sha256}:null,receipt:picked?{proof:proof(s),binding:'0'.repeat(64),selection:[1,8]}:null});
 async function fresh(){
  const dom=Object.fromEntries(ids.map(id=>[id,new Field()]));
  const q=id=>{assert.ok(dom[id],id);return dom[id];};
@@ -132,3 +133,95 @@ async function exercise(){
  assert.deepEqual(out.filter(x=>!x.passed),[]);
 }
 await exercise();
+// In-browser phrase lookup must never transmit a draft, revive a receipt, or imply support.
+async function testQuoteLookup(){
+ const {run}=await fresh();
+ const cases=[
+  ['𠀂α🐾甲乙γ','甲乙','exact',3,5],
+  ['前a\nb后','a\nb','exact',1,4],
+  ['a b, a\nb','a b','exact',0,3],
+  ['A\r\n B','A B','layout',0,5],
+  ['A\t \tB','A B','layout',0,5],
+  ['x–10.0\nm²','–10.0 m²','layout',1,9],
+  ['aaaa','aaa','ambiguous'],
+  ['a\na\na','a a','ambiguous'],
+  ['红\n色和红\t色','红 色','ambiguous'],
+  ['x\n \ny','x y','paragraph'],
+  ['1\r\n \r\nkg','1 kg','paragraph'],
+  ['x'+' '.repeat(240)+'y','x y','long'],
+  ['1.2\nm²','1.2 m2','absent'],
+  ['1.2\nm²','1.2 mm²','absent'],
+  ['3.1\nm','3.1  m','absent'],
+  ['1.2\nm','-1.2 m','absent'],
+  ['1.2 m','1.2\nm','absent'],
+  ['10\u00a0kHz','10 kHz','absent'],
+  ['a\u0301b','áb','absent'],
+  ['alpha','Alpha','absent'],
+  ['A\u200bb','Ab','absent'],
+  ['xy','x','invalid'],['xy',' xy','invalid'],['xy','xy ','invalid'],
+  ['xy','','invalid'],['x'.repeat(241),'x'.repeat(241),'invalid'],
+  ['x'.repeat(240),'x'.repeat(240),'exact',0,240],
+  ['a\ud800b','a\ud800b','invalid'],
+  ['c\nd','c d','layout',0,3],
+  ['🛶'.repeat(239)+'甲','🛶'.repeat(239)+'甲','exact',0,240],
+ ];
+ for(const [s,phrase,kind,lo,hi] of cases){
+  const r=run('locatePhrase('+JSON.stringify(s)+','+JSON.stringify(phrase)+')');
+  assert.deepEqual([r.kind,r.lo,r.hi],[kind,lo,hi],kind+': '+JSON.stringify(phrase));
+ }
+ console.log('PASS',cases.length,'phrase and coordinate cases');
+ {
+  const {open,q,input,click,routes,served}=await fresh();
+  await open();await input('phrase','FIRST-A');
+  assert.equal(q('lo').value,'');assert.equal(q('hi').value,'');
+  await click('findPhrase');
+  assert.equal(q('lo').value,'1');assert.equal(q('hi').value,'8');
+  assert.ok(q('phraseMessage').textContent.includes('逐字'));
+  assert.ok(q('passageResult').hidden&&q('copyPassage').hidden&&!routes.length);
+  const pending=click('checkPassage');
+  assert.ok(!JSON.stringify(routes[0].request).includes('FIRST-A'));
+  await input('phrase','ABSENT');await served('passage',passage(a,true));await pending;
+  assert.ok(q('passageResult').hidden&&q('copyPassage').hidden);
+  await click('findPhrase');assert.equal(q('lo').value,'');assert.equal(q('hi').value,'');
+  assert.ok(q('phraseMessage').textContent.includes('没有'));
+  await click('resetBounds');assert.equal(q('phrase').value,'');
+  await input('phrase','FIRST');await input('lo','2');assert.equal(q('phrase').value,'');
+  await input('phrase','FIRST');await input('receiptInput','{}');assert.equal(q('phrase').value,'');
+  await input('phrase','FIRST');await click('findPhrase');assert.equal(q('receiptInput').value,'{}');
+  assert.ok(!q('lo').value&&!q('hi').value&&q('copyPassage').hidden&&!routes.length);
+  await q('passageDialog').close();assert.ok(!q('phrase').value&&!q('phraseMessage').textContent);
+ }
+ console.log('PASS phrase edits and pending evidence checks');
+}
+await testQuoteLookup();
+async function bindingRaces(){
+ const failed=[];
+ const ensure=(desc,yes)=>{if(!yes)failed.push(desc)};
+ for(const k of ['sliced','receipt']){
+  const {q,input,click,open,run}=await fresh();
+  await open();await input('phrase','FIRST-A');await click('findPhrase');
+  if(k==='receipt'){await input('receiptInput','{}');await input('receiptInput','');}
+  else run('document.getElementById("passageText").contains=()=>true;document.getSelection=()=>({rangeCount:1,isCollapsed:false,getRangeAt:()=>({toString:()=>"\\uD83D"})});document.createRange=()=>({selectNodeContents(){},setEnd(){},toString:()=>""});document.fire("selectionchange")');
+  ensure(k+' must clear stale bounds',!q('lo').value&&!q('hi').value&&!q('phrase').value&&run('phrasePick===null'));
+ }
+ const faults={
+  valid(){},page(r){r.physical_page++},work(r){r.work_id='other'},pdf(r){r.pdf_sha256='f'.repeat(64)},
+  pageDigest(r){r.page_sha256='f'.repeat(64)},revision(r){r.revision='unknown'},
+  proof(r){r.receipt.proof=proof(b)},injectedProof(r){r.receipt.proof.secret='x'},
+  range(r){r.receipt.selection=[2,8]},binding(r){r.receipt.binding='no'},
+  support(r){r.semantic_support='accepted'},released(r){r.release_answer=true},
+  malformed(r){delete r.original_verified},drift(r){r.text='__FIRST'},focus(r){r.focus=[2,8]},
+  cover(r){r.selection.cover=['c:42']},block(r){r.blocks[0].span_sha256='f'.repeat(64)},
+  position(r){r.selection.start_char++},quote(r){r.selection.text='WRONG'}
+ };
+ for(const [name,change] of Object.entries(faults)){
+  const {q,open,click,served,input}=await fresh();await open();await input('phrase','FIRST-A');await click('findPhrase');
+  const pending=click('checkPassage'),r=structuredClone(passage(a,true));change(r);
+  await served('passage',r);await pending;
+  ensure(name,name==='valid'?!q('copyPassage').hidden&&q('exactText').textContent===a.text:
+     q('copyPassage').hidden&&!q('exactText').textContent&&!q('lo').value&&!q('hi').value);
+ }
+ assert.deepEqual(failed,[]);
+ console.log('PASS',Object.keys(faults).length+2,'source and stale selection cases');
+}
+await bindingRaces();
